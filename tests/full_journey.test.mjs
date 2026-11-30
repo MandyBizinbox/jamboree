@@ -9,8 +9,8 @@ function sample(){const v={A:'International Service Team',F:'Synthetic',G:'Adult
  for(let pass=0;pass<3;pass++)for(const s of publicSections)for(const q of s.questions){const c=q.excel_column;if(!c||!visible(c,v)||!required(c,v)||String(v[c]??'').trim())continue;const choices=options(c);v[c]=choices?.length?(choices.includes('No')?'No':choices.includes('Unknown')?'Unknown':choices[0]):(['M','BZ','CA','FV','FX'].includes(c)?'2027-01-01':c==='Z'||c==='DU'?'test@example.invalid':'Synthetic Value');}
  return v;}
 try{await ready();await test('complete public registration, locking and template-based private preview',async()=>{
- const v=sample();assert.deepEqual(validateAll(normalize(v)),[]);
- let [c,create]=await request('/api/drafts',{role:v.A,firstName:v.F,surname:v.G,dob:v.M});assert.equal(c,201);
+ const v=sample();v.S='SYNTH-FULL-TEST-01';assert.deepEqual(validateAll(normalize(v)),[]);
+ let [c,create]=await request('/api/drafts',{role:v.A,firstName:v.F,surname:v.G,dob:v.M,identificationNumber:'SYNTH-FULL-TEST-01',completedBy:'Self'});assert.equal(c,201);
  let [save]=await request('/api/drafts/save',{reference:create.reference,code:create.code,values:v,advance:false,section:0});assert.equal(save,200);
  let [check,r]=await request('/api/drafts/check',{reference:create.reference,code:create.code,values:v});assert.equal(check,200);assert.deepEqual(r.issues,[]);
  let [done,d]=await request('/api/drafts/submit',{reference:create.reference,code:create.code,values:v});assert.equal(done,200);assert.equal(d.submitted,true);
