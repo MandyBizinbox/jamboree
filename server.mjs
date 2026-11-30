@@ -23,10 +23,10 @@ const key=Buffer.from(secret,'hex');
 const IDENTITY_KEY=crypto.createHmac('sha256',key).update('wsj-participant-identity-v1').digest();
 const normalizedId=value=>String(value||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const identityHash=value=>crypto.createHmac('sha256',IDENTITY_KEY).update(normalizedId(value)).digest('hex');
-const openAt=process.env.REGISTRATION_OPEN_AT||'';
-const closeAt=process.env.REGISTRATION_CLOSE_AT||'';
+const openAt=process.env.REGISTRATION_OPEN_AT||(process.env.NODE_ENV==='production'?'2026-12-02T00:00:00+02:00':'');
+const closeAt=process.env.REGISTRATION_CLOSE_AT||(process.env.NODE_ENV==='production'?'2026-12-10T00:00:00+02:00':'');
 for(const dt of [openAt,closeAt])if(dt&&!Number.isFinite(Date.parse(dt)))throw Error('Invalid registration deadline. Include a +02:00 SAST offset.');
-function registrationOpen(){const n=Date.now();return (!openAt||n>=Date.parse(openAt))&&(!closeAt||n<=Date.parse(closeAt));}
+function registrationOpen(){const n=Date.now();return (!openAt||n>=Date.parse(openAt))&&(!closeAt||n<Date.parse(closeAt));}
 const turnstileSiteKey=process.env.TURNSTILE_SITE_KEY||'';
 const turnstileSecret=process.env.TURNSTILE_SECRET_KEY||'';
 if(Boolean(turnstileSiteKey)!==Boolean(turnstileSecret))throw Error('Set both Turnstile keys or neither');
@@ -81,7 +81,7 @@ function actionLimited(req,action,max,period){
 const isProd=process.env.NODE_ENV==='production';
 function checkOrigin(req){const origin=req.headers.origin;if(!origin)return true;const host=req.headers.host;try{return new URL(origin).host===host;}catch{return false;}}
 function credential(req,dat){return dat?.code || req.headers['x-resume-code'];}
-function cacheFile(res,name){const types={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};const ext=path.extname(name);const p=path.join(root,'public',name);if(!fs.existsSync(p)){res.writeHead(404);return res.end('Not found');}res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'});fs.createReadStream(p).pipe(res);}
+function cacheFile(res,name){const types={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};const ext=path.extname(name);const p=path.join(root,'public',name);if(!fs.existsSync(p)){res.writeHead(404);return res.end('Not found');}res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; base-uri 'none'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'});fs.createReadStream(p).pipe(res);}
 async function exportXlsx(records){
  const rows=records.map(r=>{const raw=unseal(r.encrypted_data);const v={...normalize(raw)};if(raw.CY!==undefined)v.CY=raw.CY;
  if(v.AF==='Other'&&raw['form_only.native_language_other'])v.AF=raw['form_only.native_language_other'];
@@ -128,7 +128,8 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/drafts/save'){
   const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired draft credential');
-  const v=normalize({...unseal(r.encrypted_data),...dat.values});if(!fieldMap.A.options.some(o=>o.label===v.A))return deny(res,422,'Missing role');
+  const original=unseal(r.encrypted_data);const v=normalize({...original,...dat.values});if(!fieldMap.A.options.some(o=>o.label===v.A))return deny(res,422,'Missing role');
+  if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant ID is locked after registration creation; contact CMT to correct it.');
   if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')return deny(res,422,'Youth registration must be completed by a parent or legal guardian.');
   if(!ensureIdentity(r.id,v.S))return deny(res,409,'Participant identity is already registered. Contact CMT.');
   if(dat.advance){const errors=validateSection(v,dat.section);if(errors.length)return send(res,422,{errors});}
@@ -137,10 +138,11 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/drafts/check'){const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid draft credentials');const v=normalize({...unseal(r.encrypted_data),...dat.values});return send(res,200,{issues:validateAll(v),sectionCount:publicSchema.length});}
  if(req.method==='POST'&&req.url==='/api/drafts/submit'){
-  if(!openForPublic(res))return;
   if(actionLimited(req,'submit',15,3600000))return deny(res,429,'Too many submission attempts; retry later.');
   const dat=await body(req);if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
-  const v=normalize({...unseal(r.encrypted_data),...dat.values});
+  if(!registrationOpen()&&r.status!=='Needs correction')return deny(res,403,'Public registration has closed; only CMT-authorised corrections remain available.');
+  const original=unseal(r.encrypted_data);const v=normalize({...original,...dat.values});
+  if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant identity cannot change after creation. Contact CMT.');
   if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')return deny(res,422,'Youth registration must be completed by a parent or legal guardian.');
   if(!ensureIdentity(r.id,v.S))return deny(res,409,'Participant identity is already registered. Contact CMT.');
   const errors=validateAll(v);if(errors.length)return send(res,422,{errors});
@@ -148,6 +150,7 @@ async function main(req,res){try{
   return send(res,200,{submitted:true,reference:r.reference});
  }
  if(req.method==='POST'&&req.url==='/api/admin/login'){
+  if(actionLimited(req,'admin_login',8,900000))return deny(res,429,'Too many login attempts; retry later.');
   const dat=await body(req);const email=String(dat.email||bootstrapEmail).trim().toLowerCase();const user=db.prepare('SELECT * FROM cmt_users WHERE email=? AND active=1').get(email);if(!user||!passwordCheck(String(dat.password||''),user.password_hash))return deny(res,401,'Invalid credentials');
   const token=crypto.randomBytes(32).toString('hex'),expire=new Date(Date.now()+8*3600000).toISOString();db.prepare('INSERT INTO cmt_sessions(user_id,token_hash,expires_at) VALUES (?,?,?)').run(user.id,hash(token),expire);log(null,'cmt_login',email);return send(res,200,{ok:true,role:user.role,email:user.email},{'Set-Cookie':`wsj_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${isProd?'; Secure':''}`});
  }
