@@ -16,9 +16,24 @@ const roles=fieldMap.A.options.map(o=>o.label);
 function patrols(){return JSON.parse(fs.readFileSync(path.join(root,'config','patrols.json'),'utf8'));}
 function savePatrols(p){fs.writeFileSync(path.join(DATA_DIR,'patrols.json'),JSON.stringify(p,null,2));}
 function activePatrols(){const f=path.join(DATA_DIR,'patrols.json');return fs.existsSync(f)?JSON.parse(fs.readFileSync(f,'utf8')):patrols();}
-db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS registrations(id INTEGER PRIMARY KEY,reference TEXT UNIQUE NOT NULL, resume_hash TEXT NOT NULL, resume_expires TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Draft', encrypted_data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, submitted_at TEXT);CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, registration_id INTEGER, action TEXT NOT NULL, timestamp TEXT NOT NULL, note TEXT);CREATE TABLE IF NOT EXISTS export_runs(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,record_count INTEGER NOT NULL,mode TEXT NOT NULL,note TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_sessions(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,token_hash TEXT UNIQUE NOT NULL,expires_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS field_overrides(column_id TEXT PRIMARY KEY, label TEXT NOT NULL); `);
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS registrations(id INTEGER PRIMARY KEY,reference TEXT UNIQUE NOT NULL, resume_hash TEXT NOT NULL, resume_expires TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Draft', encrypted_data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, submitted_at TEXT);CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, registration_id INTEGER, action TEXT NOT NULL, timestamp TEXT NOT NULL, note TEXT);CREATE TABLE IF NOT EXISTS export_runs(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,record_count INTEGER NOT NULL,mode TEXT NOT NULL,note TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_sessions(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,token_hash TEXT UNIQUE NOT NULL,expires_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS field_overrides(column_id TEXT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE IF NOT EXISTS participant_identity(identity_hash TEXT PRIMARY KEY, registration_id INTEGER NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS expected_participants(identity_hash TEXT PRIMARY KEY, encrypted_entry TEXT NOT NULL, imported_at TEXT NOT NULL); `);
 const secret=process.env.APP_ENCRYPTION_KEY||'';if(!/^[0-9a-fA-F]{64}$/.test(secret))throw Error('APP_ENCRYPTION_KEY must be 64 hexadecimal characters (32 bytes)');
 const key=Buffer.from(secret,'hex');
+const IDENTITY_KEY=crypto.createHmac('sha256',key).update('wsj-participant-identity-v1').digest();
+const normalizedId=value=>String(value||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+const identityHash=value=>crypto.createHmac('sha256',IDENTITY_KEY).update(normalizedId(value)).digest('hex');
+const openAt=process.env.REGISTRATION_OPEN_AT||'';
+const closeAt=process.env.REGISTRATION_CLOSE_AT||'';
+for(const dt of [openAt,closeAt])if(dt&&!Number.isFinite(Date.parse(dt)))throw Error('Invalid registration deadline. Include a +02:00 SAST offset.');
+function registrationOpen(){const n=Date.now();return (!openAt||n>=Date.parse(openAt))&&(!closeAt||n<=Date.parse(closeAt));}
+const turnstileSiteKey=process.env.TURNSTILE_SITE_KEY||'';
+const turnstileSecret=process.env.TURNSTILE_SECRET_KEY||'';
+if(Boolean(turnstileSiteKey)!==Boolean(turnstileSecret))throw Error('Set both Turnstile keys or neither');
+async function verifyTurnstile(data){
+ if(!turnstileSecret)return true;
+ const token=String(data?.turnstileToken||'');if(!token||token.length>2048)return false;
+ try{const response=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:new URLSearchParams({secret:turnstileSecret,response:token}),signal:AbortSignal.timeout(7000)});return (await response.json()).success===true;}catch{return false;}
+}
 const adminPassword=process.env.CMT_ADMIN_PASSWORD||process.env.ADMIN_PASSWORD||'';if(adminPassword.length<14)throw Error('CMT_ADMIN_PASSWORD must contain at least 14 characters');
 const bootstrapEmail=(process.env.CMT_ADMIN_EMAIL||'cmt-staging@example.invalid').toLowerCase();if(process.env.NODE_ENV==='production' && bootstrapEmail.endsWith('@example.invalid'))throw Error('CMT_ADMIN_EMAIL must be explicitly set for production');
 function passwordHash(pw,salt=crypto.randomBytes(16).toString('hex')){return `${salt}:${crypto.scryptSync(pw,salt,64).toString('hex')}`;}
@@ -36,6 +51,17 @@ async function body(req){let raw='';for await(const c of req){raw+=c;if(raw.leng
 function getRow(ref){return db.prepare('SELECT * FROM registrations WHERE reference=?').get(ref);}
 function authorized(row,code){if(!row||!['Draft','Needs correction'].includes(row.status)||new Date(row.resume_expires)<new Date()||!code)return false;return safe(row.resume_hash,hash(code));}
 function stamp(){return new Date().toISOString();}
+function openForPublic(res){if(registrationOpen())return true;deny(res,403,'The public registration window is not open. Contact CMT for assistance.');return false;}
+function ensureIdentity(registrationId,id){
+ const clean=normalizedId(id);if(clean.length<6||clean.length>30)return false;
+ const digest=identityHash(clean);const owner=db.prepare('SELECT registration_id FROM participant_identity WHERE identity_hash=?').get(digest);
+ if(owner&&owner.registration_id!==registrationId)return false;
+ db.prepare('DELETE FROM participant_identity WHERE registration_id=? AND identity_hash<>?').run(registrationId,digest);
+ db.prepare('INSERT OR IGNORE INTO participant_identity(identity_hash,registration_id) VALUES (?,?)').run(digest,registrationId);return true;
+}
+for(const item of db.prepare('SELECT id,encrypted_data FROM registrations').all()){
+ try{const id=unseal(item.encrypted_data).S;if(id&&normalizedId(id).length>=6&&!ensureIdentity(item.id,id))console.error('Existing duplicate identity needs CMT reconciliation:',item.id);}catch(e){console.error('Unable to index existing participant identity:',item.id,e.message);}
+}
 function adminCookie(req){return (req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('wsj_admin='))?.slice(10)||'';}
 function adminSession(req){const token=adminCookie(req);if(!token||token.length!==64)return null;const row=db.prepare('SELECT u.id,u.email,u.role,s.expires_at FROM cmt_sessions s JOIN cmt_users u ON s.user_id=u.id WHERE s.token_hash=? AND u.active=1').get(hash(token));return row&&row.expires_at>stamp()?row:null;}
 function adminValid(req){return Boolean(adminSession(req));}
@@ -43,6 +69,14 @@ function adminRole(req,allowed){const user=adminSession(req);return user&&allowe
 const medicalColumns=new Set(columns.slice(columns.indexOf('EC'),columns.indexOf('GO')+1));
 function redactRecord(data,privileged){if(privileged)return data;const copy={...data};for(const col of medicalColumns)delete copy[col];for(const k of Object.keys(copy))if(k.startsWith('form_only.')&&/healthcare|mobility|disability|medication/i.test(k))delete copy[k];return copy;}
 const attempts=new Map();function throttle(req){const proxyLoopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);const forwarded=String(req.headers['x-real-ip']||'');const ip=proxyLoopback&&/^[0-9a-fA-F:.]+$/.test(forwarded)?forwarded:(req.socket.remoteAddress||'unknown');const now=Date.now();const old=attempts.get(ip)||{count:0,ts:now};if(now-old.ts>60000){old.count=0;old.ts=now;}old.count++;attempts.set(ip,old);if(attempts.size>10000){for(const [k,v] of attempts)if(now-v.ts>60000)attempts.delete(k);}return old.count>90;}
+const endpointAttempts=new Map();
+function actionLimited(req,action,max,period){
+ const ip=String(req.headers['x-real-ip']||req.socket.remoteAddress||'unknown').slice(0,80),key=action+'|'+ip;
+ const now=Date.now(),entry=endpointAttempts.get(key)||{start:now,count:0};
+ if(now-entry.start>period){entry.start=now;entry.count=0;}entry.count++;endpointAttempts.set(key,entry);
+ if(endpointAttempts.size>10000)for(const [k,v] of endpointAttempts)if(now-v.start>3600000)endpointAttempts.delete(k);
+ return entry.count>max;
+}
 const isProd=process.env.NODE_ENV==='production';
 function checkOrigin(req){const origin=req.headers.origin;if(!origin)return true;const host=req.headers.host;try{return new URL(origin).host===host;}catch{return false;}}
 function credential(req,dat){return dat?.code || req.headers['x-resume-code'];}
@@ -69,28 +103,45 @@ async function main(req,res){try{
  if(throttle(req))return deny(res,429,'Too many requests; retry shortly');
  if(req.method!=='GET'&&!checkOrigin(req))return deny(res,403,'Request origin mismatch');
  if(req.method==='GET'&&req.url==='/api/countries')return send(res,200,{countries:fieldMap.Y.options.map(x=>x.label)});
- if(req.method==='GET'&&req.url==='/api/schema'){const override=Object.fromEntries(db.prepare('SELECT column_id,label FROM field_overrides').all().map(x=>[x.column_id,x.label]));const sections=publicSchema.map(sec=>({...sec,questions:sec.questions.map(q=>({...q,label:override[q.column]||q.label,adminLabel:override[q.column]||null}))}));return send(res,200,{sections,roles,patrols:activePatrols(),minorReferenceDate:process.env.MINOR_REFERENCE_DATE||null});}
+ if(req.method==='GET'&&req.url==='/api/registration-status')return send(res,200,{open:registrationOpen(),opensAt:openAt,closesAt:closeAt,turnstileEnabled:!!turnstileSecret});
+ if(req.method==='GET'&&req.url==='/api/schema'){const override=Object.fromEntries(db.prepare('SELECT column_id,label FROM field_overrides').all().map(x=>[x.column_id,x.label]));const sections=publicSchema.map(sec=>({...sec,questions:sec.questions.map(q=>({...q,label:override[q.column]||q.label,adminLabel:override[q.column]||null}))}));return send(res,200,{sections,roles,patrols:activePatrols(),minorReferenceDate:process.env.MINOR_REFERENCE_DATE||null,turnstileSiteKey,registrationOpen:registrationOpen(),registrationOpensAt:openAt,registrationClosesAt:closeAt});}
  if(req.method==='POST'&&req.url==='/api/drafts'){
-  const dat=await body(req);const values={A:dat.role||'',M:dat.dob||'',F:dat.firstName||'',G:dat.surname||'',Y:'South Africa',CB:'South Africa',BV:'South Africa',EB:'South Africa',BM:'South African',DT:'South African',AA:'+27','form_only.completed_by':dat.completedBy||''};if(!fieldMap.A.options.some(o=>o.label===values.A))return deny(res,422,'Choose a valid registration role');const names=activePatrols();if((names[values.A]||[]).length && !names[values.A].includes(dat.patrol))return deny(res,422,'Choose a valid patrol/team');values.E=dat.patrol||'';
+  if(!openForPublic(res))return;
+  if(actionLimited(req,'create',5,3600000))return deny(res,429,'Too many new registration attempts; please try later.');
+  const dat=await body(req);
+  if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');
+  if(dat.role==='Youth Participants'&&dat.completedBy!=='Parent / Legal Guardian')return deny(res,422,'Only parents or legal guardians may complete youth registration.');
+  if(normalizedId(dat.identificationNumber).length<6||normalizedId(dat.identificationNumber).length>30)return deny(res,422,'Enter a valid participant identification or passport number.');const values={A:dat.role||'',M:dat.dob||'',F:dat.firstName||'',G:dat.surname||'',Y:'South Africa',CB:'South Africa',BV:'South Africa',EB:'South Africa',BM:'South African',DT:'South African',AA:'+27',S:normalizedId(dat.identificationNumber),'form_only.completed_by':dat.completedBy||''};if(!fieldMap.A.options.some(o=>o.label===values.A))return deny(res,422,'Choose a valid registration role');const names=activePatrols();if((names[values.A]||[]).length && !names[values.A].includes(dat.patrol))return deny(res,422,'Choose a valid patrol/team');values.E=dat.patrol||'';
   const reference=`WSJ-${crypto.randomBytes(7).toString('hex').toUpperCase()}`;const code=crypto.randomBytes(32).toString('base64url');const now=stamp();const expiry=new Date(Date.now()+30*86400000).toISOString();
-  const r=db.prepare('INSERT INTO registrations(reference,resume_hash,resume_expires,status,encrypted_data,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(reference,hash(code),expiry,'Draft',seal(values),now,now);log(r.lastInsertRowid,'created');
+  if(db.prepare('SELECT registration_id FROM participant_identity WHERE identity_hash=?').get(identityHash(values.S)))return deny(res,409,'A registration may already exist for this participant. Use recovery details or contact CMT.');
+  const r=db.prepare('INSERT INTO registrations(reference,resume_hash,resume_expires,status,encrypted_data,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(reference,hash(code),expiry,'Draft',seal(values),now,now);
+  if(!ensureIdentity(r.lastInsertRowid,values.S)){db.prepare('DELETE FROM registrations WHERE id=?').run(r.lastInsertRowid);return deny(res,409,'This participant may already be registered. Contact CMT.');}
+  log(r.lastInsertRowid,'created');
   return send(res,201,{reference,code,expires:expiry,values});
  }
  if(req.method==='POST'&&req.url==='/api/drafts/resume'){
-  const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid, expired, revoked, or submitted resume credential');
+  if(actionLimited(req,'resume',10,900000))return deny(res,429,'Too many recovery attempts; retry later.');
+  const dat=await body(req);if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid, expired, revoked, or submitted resume credential');
   return send(res,200,{reference:r.reference,status:r.status,values:unseal(r.encrypted_data),expires:r.resume_expires});
  }
  if(req.method==='POST'&&req.url==='/api/drafts/save'){
   const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired draft credential');
   const v=normalize({...unseal(r.encrypted_data),...dat.values});if(!fieldMap.A.options.some(o=>o.label===v.A))return deny(res,422,'Missing role');
+  if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')return deny(res,422,'Youth registration must be completed by a parent or legal guardian.');
+  if(!ensureIdentity(r.id,v.S))return deny(res,409,'Participant identity is already registered. Contact CMT.');
   if(dat.advance){const errors=validateSection(v,dat.section);if(errors.length)return send(res,422,{errors});}
   db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(v),stamp(),r.id);log(r.id,'saved',String(dat.section??''));
   return send(res,200,{saved:true,values:v});
  }
  if(req.method==='POST'&&req.url==='/api/drafts/check'){const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid draft credentials');const v=normalize({...unseal(r.encrypted_data),...dat.values});return send(res,200,{issues:validateAll(v),sectionCount:publicSchema.length});}
  if(req.method==='POST'&&req.url==='/api/drafts/submit'){
-  const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
-  const v=normalize({...unseal(r.encrypted_data),...dat.values});const errors=validateAll(v);if(errors.length)return send(res,422,{errors});
+  if(!openForPublic(res))return;
+  if(actionLimited(req,'submit',15,3600000))return deny(res,429,'Too many submission attempts; retry later.');
+  const dat=await body(req);if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
+  const v=normalize({...unseal(r.encrypted_data),...dat.values});
+  if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')return deny(res,422,'Youth registration must be completed by a parent or legal guardian.');
+  if(!ensureIdentity(r.id,v.S))return deny(res,409,'Participant identity is already registered. Contact CMT.');
+  const errors=validateAll(v);if(errors.length)return send(res,422,{errors});
   db.prepare("UPDATE registrations SET encrypted_data=?,status='Submitted',resume_hash=?,resume_expires=?,submitted_at=?,updated_at=? WHERE id=?").run(seal(v),hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),stamp(),r.id);log(r.id,'submitted');
   return send(res,200,{submitted:true,reference:r.reference});
  }
