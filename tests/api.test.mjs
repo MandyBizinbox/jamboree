@@ -4,11 +4,13 @@ const child=spawn(process.execPath,['server.mjs'],{cwd:new URL('..',import.meta.
 async function req(url,body){const r=await fetch(`http://127.0.0.1:${port}${url}`,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return [r.status,await r.json()];}
 async function wait(){for(let i=0;i<40;i++){try{await req('/api/schema');return;}catch{await new Promise(r=>setTimeout(r,100));}}throw Error('server did not start');}
 try{await wait();await test('public draft lifecycle and private CMT access',async()=>{
- let [status,created]=await req('/api/drafts',{role:'Youth Participants',dob:'2014-12-03',firstName:'Synthetic',surname:'Tester'});assert.equal(status,201);assert.ok(created.code.length>40);
+ let [status,created]=await req('/api/drafts',{role:'Adult Patrol Leaders',dob:'1980-12-03',firstName:'Synthetic',surname:'Tester',identificationNumber:'SYNTH001001',completedBy:'Self'});assert.equal(status,201);assert.ok(created.code.length>40);
  let [r1,draft]=await req('/api/drafts/resume',{reference:created.reference,code:created.code});assert.equal(r1,200);assert.equal(draft.values.F,'Synthetic');
  let [bad]=await req('/api/drafts/resume',{reference:created.reference,code:'incorrect'});assert.equal(bad,401);
  let [save,reply]=await req('/api/drafts/save',{reference:created.reference,code:created.code,values:{Z:'synthetic@example.test'},advance:false,section:0});assert.equal(save,200);assert.equal(reply.values.Z,'synthetic@example.test');
  let [submit,result]=await req('/api/drafts/submit',{reference:created.reference,code:created.code,values:{}});assert.equal(submit,422);assert.ok(result.errors.length>5);
  let [admin]=await req('/api/admin/list');assert.equal(admin,401);
- let [second]=await req('/api/drafts',{role:'Youth Participants',dob:'2016-09-13',firstName:'Second',surname:'Synthetic'});assert.equal(second,201);
+ let [duplicate]=await req('/api/drafts',{role:'Adult Patrol Leaders',dob:'1980-12-03',firstName:'Synthetic',surname:'Tester',identificationNumber:'SYNTH001001',completedBy:'Self'});assert.equal(duplicate,409);
+ let [youthDenied]=await req('/api/drafts',{role:'Youth Participants',dob:'2014-12-03',firstName:'Youth',surname:'Tester',identificationNumber:'SYNTH003003',completedBy:'Self'});assert.equal(youthDenied,422);
+ let [second]=await req('/api/drafts',{role:'Adult Patrol Leaders',dob:'1981-09-13',firstName:'Second',surname:'Synthetic',identificationNumber:'SYNTH002002',completedBy:'Self'});assert.equal(second,201);
  });}finally{child.kill();rmSync(dir,{recursive:true,force:true});}
