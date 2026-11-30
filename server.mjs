@@ -178,12 +178,13 @@ async function main(req,res){try{
   const entries=[],seen=new Set();
   for(const item of d.records){
    const id=normalizedId(item.identificationNumber),name=String(item.name||'').trim(),role=String(item.role||'Youth Participants').trim(),troop=String(item.troop||'').trim();
-   if(id.length<6||id.length>30||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster record requires a valid name, role and participant ID/passport number.');
-   const digest=identityHash(id);if(seen.has(digest))return deny(res,422,'Duplicate identity detected within the uploaded roster.');seen.add(digest);
-   entries.push({digest,name,role,troop,maskedId:'***'+id.slice(-4)});
+   if((id.length>0&&id.length<6)||id.length>30||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster record requires a name, valid role and optionally an ID or passport number.');
+   const digest=id?identityHash(id):crypto.createHmac('sha256',IDENTITY_KEY).update('name-only:'+name.toUpperCase().replace(/\s+/g,' ')+':'+role+':'+troop).digest('hex');
+   if(seen.has(digest))return deny(res,422,'Duplicate expected participant detected within uploaded roster.');seen.add(digest);
+   entries.push({digest,name,role,troop,maskedId:id?'***'+id.slice(-4):'Not supplied',matchMethod:id?'identity':'name-only'});
   }
   db.exec('BEGIN IMMEDIATE');
-  try{for(const e of entries)db.prepare('INSERT INTO expected_participants(identity_hash,encrypted_entry,imported_at) VALUES (?,?,?) ON CONFLICT(identity_hash) DO UPDATE SET encrypted_entry=excluded.encrypted_entry,imported_at=excluded.imported_at').run(e.digest,seal({name:e.name,role:e.role,troop:e.troop,maskedId:e.maskedId}),stamp());db.exec('COMMIT');}
+  try{for(const e of entries)db.prepare('INSERT INTO expected_participants(identity_hash,encrypted_entry,imported_at) VALUES (?,?,?) ON CONFLICT(identity_hash) DO UPDATE SET encrypted_entry=excluded.encrypted_entry,imported_at=excluded.imported_at').run(e.digest,seal({name:e.name,role:e.role,troop:e.troop,maskedId:e.maskedId,matchMethod:e.matchMethod}),stamp());db.exec('COMMIT');}
   catch(err){db.exec('ROLLBACK');throw err;}
   log(null,'roster_batch_imported',String(entries.length));return send(res,200,{imported:entries.length});
  }
