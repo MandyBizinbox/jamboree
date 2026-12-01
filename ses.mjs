@@ -39,19 +39,27 @@ export async function sendSesEmail(settings,to,subject,text){
   return true;
  }finally{client.destroy();}
 }
-export function recoveryMessage(reference,code,expires,baseUrl='https://wsj.theforgeza.co.za/register'){
+export function resumeUrl(reference,code,baseUrl='https://wsj26.scouts.org.za/register'){
+ // Fragment credentials are not sent to the HTTP server in the URL request.
+ // The browser removes the fragment immediately and resumes only after Turnstile.
+ const url=new URL(baseUrl);
+ if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash)throw Error('Invalid public registration URL');
+ if(!/^WSJ-[A-Z0-9-]{6,80}$/.test(reference)||!/^[A-Za-z0-9_-]{24,256}$/.test(code))throw Error('Invalid recovery credentials');
+ url.hash='resume='+encodeURIComponent(reference+'.'+code);
+ return url.toString();
+}
+export function recoveryMessage(reference,code,expires,baseUrl='https://wsj26.scouts.org.za/register'){
  return [
-  'Your Scouts South Africa World Scout Jamboree registration draft was created.',
+  'Your Scouts South Africa World Scout Jamboree registration draft is saved.',
   '',
-  'Registration reference: '+reference,
-  'Private recovery code: '+code,
-  'Recovery code expires: '+expires,
+  'Open your secure link to resume your registration:',
+  resumeUrl(reference,code,baseUrl),
   '',
-  'Resume your draft at '+baseUrl,
-  '',
-  'Keep this code private. Anyone with this code and your reference can access your draft.',
-  'If you did not request this email, do not share the code. Contact the contingent team.',
+  'This private link expires: '+expires,
+  'Anyone with this link can access your draft. Do not forward it.',
+  'After opening the link, complete the security check and select Resume Saved Draft.',
+  'If you did not request this email, contact the contingent team.',
   '',
   'This email contains no participant health or identity information.'
- ].join('\n');
+ ].join('\\n');
 }
