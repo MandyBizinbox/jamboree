@@ -256,6 +256,45 @@ async function renderReview(){
 }
 function loginPage(){app.innerHTML=`<div class="card"><h2>Private CMT Dashboard</h2><p class="intro">Only authorised contingent administrators may access registrations, exports or personal information.</p><div class="field"><label for="email">Administrator Email</label><input id="email" type="email" autocomplete="username"></div><div class="field"><label for="pass">Administrator Password</label><input id="pass" type="password" autocomplete="current-password"></div><div class="actions"><button class="primary" id="login">Sign In</button></div></div>`;$('#login').onclick=async()=>{try{await api('/api/admin/login',{email:$('#email').value.trim(),password:$('#pass').value});if(location.pathname==='/cmt/form-builder')await formBuilder();else await dashboard();}catch(e){msg(e.message,true)}};}
 async function fileDownload(route,name){const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',credentials:'same-origin'});if(!r.ok){const j=await r.json();throw Error(j.error||'Download failed');}const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
+function parseDelimited(text,delimiter){
+ const lines=[];let row=[],value='',quoted=false;
+ for(let i=0;i<text.length;i++){
+  const c=text[i];
+  if(c==='"'){if(quoted&&text[i+1]==='"'){value+='"';i++;}else quoted=!quoted;}
+  else if(c===delimiter&&!quoted){row.push(value);value='';}
+  else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&text[i+1]==='\n')i++;row.push(value);if(row.some(x=>x.trim()))lines.push(row);row=[];value='';}
+  else value+=c;
+ }
+ if(quoted)throw Error('Unclosed quote in roster CSV');
+ row.push(value);if(row.some(x=>x.trim()))lines.push(row);
+ return lines;
+}
+function parseRosterImport(text){
+ const raw=String(text||'').replace(/^\uFEFF/,'');
+ if(raw.length>600000)throw Error('Roster file too large. Split the list into smaller CSV files.');
+ const delim=(raw.split(/\r?\n/,1)[0].match(/\t/g)||[]).length?(String.fromCharCode(9)):',';
+ const rows=parseDelimited(raw,delim);
+ if(!rows.length)return [];
+ const key=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+ const synonyms={
+  name:['name','fullname','participantname','scoutname','firstnameandsurname'],
+  jamboreeNumber:['jamboreenumber','jamboreeno','jamboreeid','wsjnumber','wsjnumberid'],
+  identificationNumber:['idnumber','saidentitynumber','nationalidentitynumber','identificationnumber','participantid'],
+  role:['role','participantrole','registrationrole','category'],
+  troop:['troop','troopname','unit']
+ };
+ const headers=rows[0].map(key);
+ const hasHeaders=headers.some(x=>synonyms.name.includes(x))&&headers.some(x=>synonyms.jamboreeNumber.includes(x)||synonyms.identificationNumber.includes(x));
+ const position={};if(hasHeaders)for(const [name,candidates]of Object.entries(synonyms))position[name]=headers.findIndex(x=>candidates.includes(x));
+ const data=hasHeaders?rows.slice(1):rows;
+ return data.map((cells,i)=>{
+  const get=(name,fallback)=>String(cells[hasHeaders?position[name]:fallback]||'').trim();
+  const name=get('name',0),jamboreeNumber=get('jamboreeNumber',1),identificationNumber=get('identificationNumber',2),
+   role=get('role',3)||'Youth Participants',troop=get('troop',4);
+  if(!name)throw Error('Missing participant name in roster row '+(i+1));
+  return {name,jamboreeNumber,identificationNumber,role,troop};
+ });
+}
 async function dashboard(){try{const [data,checks,patrolData,troopData,rosterData,account]=await Promise.all([api('/api/admin/list'),api('/api/admin/export/check'),api('/api/admin/patrols'),api('/api/admin/troops'),api('/api/admin/roster').catch(()=>({records:[]})),api('/api/admin/me')]);const rr=data.records;const owner=account.user?.role==='owner';
  app.innerHTML=`<div class="card"><h2>CMT Registration Dashboard</h2><p class="intro">${rr.length} registration records. All records are private. Export compatibility must be verified with Poland before production submission.</p><div class="help">Poland template: 197 mapped columns · Export mode: ${esc(checks.mappingMode)} · ${checks.productionReady?'Verified export enabled':'TEST PREVIEW ONLY, not approved for import'}</div><div class="actions"><a class="buttonlink" href="/cmt/form-builder">Edit Field Labels</a><button type="button" id="manageusers">Manage Admin Users</button></div><div class="table-scroll"><table class="matrix"><thead><tr><th>${owner?'Select':''}</th><th>Reference</th><th>Participant</th><th>Jamboree No.</th><th>Role</th><th>Status</th><th>Missing fields</th><th>Action</th></tr></thead><tbody>${rr.map(r=>`<tr><td>${owner?`<input type="checkbox" data-delete-ref="${esc(r.reference)}" aria-label="Select ${esc(r.reference)} for deletion">`:''}</td><td>${esc(r.reference)}</td><td>${esc(r.name)}</td><td>${esc(r.jamboreeNumber||'')}</td><td>${esc(r.role)}</td><td>${esc(r.status)}</td><td>${r.missing}</td><td><button data-record="${esc(r.reference)}">Review</button></td></tr>`).join('')}</tbody></table></div>${owner?'<div class="actions"><button type="button" id="selectdrafts">Select All Drafts</button><button type="button" id="deletechosen">Delete Selected Test Registrations</button></div><p class="note">Owner-only, permanent deletion. Selected records and their consent evidence are deleted after a typed confirmation. Verify your backup first.</p>':''}<h3>Expected Participant Roster</h3><p class="note">Private CMT tracking list. Import a CSV/TSV exported from Excel with columns: Name, Jamboree Number, ID Number (optional), Role, Troop. Matching uses ID or Jamboree Number, never the name alone. Entries without either remain Outstanding. Records are encrypted and kept out of Git.</p><div class="review-row"><span>Expected participants</span><strong>${rosterData.records.length}</strong></div><div class="review-row"><span>Outstanding</span><strong>${rosterData.records.filter(r=>r.status==='Outstanding').length}</strong></div><div class="table-scroll"><table class="matrix"><thead><tr><th>Expected Name</th><th>Jamboree Number</th><th>Role</th><th>Troop</th><th>Status</th></tr></thead><tbody>${rosterData.records.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.jamboreeNumber||'')}</td><td>${esc(r.role)}</td><td>${esc(r.troop)}</td><td>${esc(r.status)}${r.maskedId==='Not supplied'?' (ID needed to match automatically)':''}</td></tr>`).join('')}</tbody></table></div><div class="field"><label for="rosterfile">Upload full contingent roster (CSV or TSV from Excel)</label><input type="file" id="rosterfile" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"></div><div class="field"><label for="rosterimport">Or paste roster rows</label><textarea id="rosterimport" rows="5" placeholder="Name, Jamboree Number, ID Number, Role, Troop"></textarea></div><button id="importroster">Import Participants to Contingent Roster</button><h3>Approved Troop Names</h3><p class="note">One official troop name per line. Patrol names remain separately assigned by CMT.</p><div class="field"><label for="troopnames">Troop Dropdown Options</label><textarea id="troopnames" rows="5">${esc(troopData.troops.join('\n'))}</textarea></div><button id="savetroops">Save Troops</button><h3>Patrol / Team Configuration</h3><p class="note">One option per line. These are the visible dropdown choices for new registrations.</p><div class="field"><label>Registration Role</label><select id="prole">${opts(schema.roles)}</select></div><div class="field"><label>Approved Patrol / Team Names</label><textarea id="pnames" rows="5"></textarea></div><button id="savepatrol">Save Options</button><div class="actions"><button id="logout">Sign Out</button><div><button id="preview">Download Unverified Excel Test Export</button> <button class="primary" id="export" ${checks.productionReady?'':'disabled'}>Production Poland Export</button></div></div></div>`;
  document.querySelectorAll('[data-record]').forEach(b=>b.onclick=()=>reviewRecord(b.dataset.record));$('#prole').onchange=()=>$('#pnames').value=(patrolData.patrols[$('#prole').value]||[]).join('\n');$('#savepatrol').onclick=async()=>{try{await api('/api/admin/patrols',{role:$('#prole').value,names:$('#pnames').value.split('\n').map(x=>x.trim()).filter(Boolean)});schema.patrols=(await api('/api/admin/patrols')).patrols;msg('Patrol options updated');}catch(e){msg(e.message,true)}};
