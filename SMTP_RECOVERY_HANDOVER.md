@@ -1,58 +1,76 @@
-# CMT SMTP and registration recovery email
+# World Scout Jamboree 2027: Amazon SES recovery emails
+
+The application sends email with the **Amazon SES v2 API**, not SMTP.
+Mail credentials and sender details are configured by John on the **private
+runtime environment**, not in CMT, the Git repository, or any public settings page.
+
+## Required production environment variables
+
+```dotenv
+MAIL_FROM_ADDRESS="wsj26-no-reply@ssalute.scouts.org.za"
+MAIL_FROM_NAME="Scouts South Africa - WSJ26"
+SES_AWS_ACCESS_KEY="<AWS IAM Access Key ID>"
+SES_AWS_SECRET_ACCESS_KEY="<AWS IAM Secret Access Key>"
+AWS_REGION="<the AWS Region where the SES sender is verified>"
+PUBLIC_REGISTRATION_URL="https://wsj26.scouts.org.za/register"
+```
+
+The code accepts `SES_AWS_REGION` as an alternative to `AWS_REGION`,
+and also falls back to `AWS_DEFAULT_REGION`. The Region must match the
+Amazon SES verified identity and its sending access configuration.
+
+**Important:** `SES_AWS_ACCESS_KEY` and `SES_AWS_SECRET_ACCESS_KEY` must
+be IAM **API** credentials. SES SMTP credentials are different and are not
+supported. The IAM principal requires `ses:SendEmail`, scoped to the verified
+identity when possible. Avoid broad administrative credentials. John's server
+must make these variables visible to the Node.js systemd service (not just a
+shell); changing the runtime configuration requires a service restart.
+
+Never paste live credentials into ChatGPT, a Git commit, screenshots, support
+tickets or test logs. Do not add a public endpoint for managing them.
 
 ## Installation
-The self-hosted portal requires Nodemailer 10.6.2 (Node.js 22 supported).
-Run `npm install --omit=dev --no-audit --no-fund` after pulling the release,
-before running tests and restarting the systemd service.
 
-## Configure
-1. Sign into `/cmt` with an **owner** account.
-2. Select **SMTP & Email Settings**.
-3. Enter the SMTP hostname, port, username, SMTP/app password, sender email
-   and sender display name. Supported ports: 465 (TLS), 587 or 2525 (STARTTLS required).
-4. Save settings. The password is encrypted using the portal's existing
-   AES-256-GCM encryption key; neither it nor its ciphertext is returned to browsers.
-   Blank password on subsequent saves keeps the existing password.
-5. Enter your own test email address and click **Send SMTP Test**.
-   Check inbox/spam and your SPF, DKIM and DMARC authorisation.
-6. For the official ScoutsSA host, set the private environment variable
-   `PUBLIC_REGISTRATION_URL=https://wsj26.scouts.org.za/register`,
-   then restart the service. Staging defaults to
-   `https://wsj.theforgeza.co.za/register`.
+Node 22 and the project's existing private database remain in use.
+The official AWS SDK module is installed using:
 
-Do not put SMTP credentials in source control, public configuration files or support tickets.
+```bash
+npm install --omit=dev --no-audit --no-fund
+```
 
-## Participant workflow
-After starting a real registration, the applicant receives a reference and a
-private recovery code on screen. They may enter the **recovery email address
-of the person completing the application**, confirm it, and click **Email My
-Recovery Details**. The email contains only the reference, recovery code, expiry
-and registration URL. It does **not** contain health, ID or application answers.
+## Applicant workflow
 
-The code is never stored as plaintext in SQLite. Email transmission requires
-the exact code, registered reference and a valid, matching email address.
-An address may be bound to a draft only once and cannot be changed through
-this public endpoint. There is a rate limit of six attempts per client IP per
-hour. If SMTP is unconfigured or sending fails, no binding is created, and the
-applicant can copy the displayed code and continue.
+After creating a draft, the applicant sees a reference and a private
+recovery code. They may confirm their own recovery email address and choose
+**Email My Recovery Details**. This calls the Amazon SES API from the server.
+Only the reference, recovery code, expiry and registration URL are emailed.
+No South African ID, health details or form answers appear in the email.
 
-The one-time email is **not** a password-reset mechanism: it does not generate
-new codes or send codes to a guessed address. For a lost code, contact the CMT
-for an identity-verified recovery process.
+The recovery code is stored only as a hash in SQLite. Sending requires the
+correct reference and recovery code, matching email confirmation, and a rate
+limit. Once the code is emailed, the address cannot be changed through the
+public route. If SES is unconfigured or rejects the message, the applicant
+can copy the on-screen reference/code and proceed.
 
-## Scope of role label
-"Troop Scouter / Assistant Troop Scouters" is the participant-facing label.
-The canonical internal role remains `Adult Patrol Leaders` because that is
-the established value in Poland's 197-column workbook mapping. CMT roster
-import accepts the new label and translates it to the canonical value.
+Amazon SES returning a message ID means it **accepted** a message, not
+that it reached the inbox. Check SES sandbox restrictions, verified recipient
+requirements (if sandboxed), SPF/DKIM/DMARC, delivery events, mailbox and spam.
 
-## Deploy checklist
-- Back up the SQLite database.
-- Pull `selfhosted-rc1`.
-- Run `npm install --omit=dev --no-audit --no-fund`.
-- Run `NODE_ENV=test npm test`; do **not** restart if tests fail.
-- Restart with `sudo systemctl restart wsj-registration`.
-- Confirm `/api/schema` returns HTTP 200.
-- In CMT, configure SMTP and send a test to an address you control.
-- Create a **synthetic** draft with a test email and check that reference/code
-  arrives. Confirm the user can resume with the emailed details.
+## Release procedure
+
+1. Back up the registration database.
+2. Pull `selfhosted-rc1` to the staging server.
+3. Install dependencies, run all automated tests, and restart **only** if they pass.
+4. Confirm `/api/schema` responds 200.
+5. John configures the environment variables on the official deployment.
+6. Send an actual **synthetic registration** recovery email to an authorized
+   test mailbox. Confirm it arrives and that the received code resumes the draft.
+7. Promote to `ScoutsSA/WSJ26` only after comparing both Git branches and
+   verifying rollback readiness, as official `main` auto-deploys.
+
+## Compatibility
+
+The participant-facing role reads
+**Troop Scouter / Assistant Troop Scouters**, while the original
+`Adult Patrol Leaders` Poland workbook value remains unchanged.
+The exact 197-column export is preserved.
