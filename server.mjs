@@ -56,7 +56,7 @@ async function verifyTurnstile(req,data){
 }
 const adminPassword=process.env.CMT_ADMIN_PASSWORD||process.env.ADMIN_PASSWORD||'';
 if(adminPassword.length<14||(isProd&&/REPLACE|EXAMPLE|CHANGE.ME|PASSWORD123/i.test(adminPassword)))throw Error('CMT_ADMIN_PASSWORD must be a non-placeholder password of 14+ characters');
-const bootstrapEmail=(process.env.CMT_ADMIN_EMAIL||'cmt-staging@example.invalid').toLowerCase();if(isProd && bootstrapEmail.endsWith('@example.invalid'))throw Error('CMT_ADMIN_EMAIL must be explicitly set for production');
+const bootstrapEmail=(process.env.CMT_ADMIN_EMAIL||'cmt-staging@example.invalid').toLowerCase();if(isProd && (bootstrapEmail.endsWith('@example.invalid')||bootstrapEmail==='change-me@example.org'))throw Error('CMT_ADMIN_EMAIL must be explicitly set for production');
 function passwordHash(pw,salt=crypto.randomBytes(16).toString('hex')){return `${salt}:${crypto.scryptSync(pw,salt,64).toString('hex')}`;}
 function passwordCheck(pw,encoded){try{const [salt,hex]=encoded.split(':');return safe(crypto.scryptSync(pw,salt,64).toString('hex'),hex);}catch{return false;}}
 if(!db.prepare('SELECT id FROM cmt_users LIMIT 1').get())db.prepare('INSERT INTO cmt_users(email,password_hash,role,created_at) VALUES (?,?,?,?)').run(bootstrapEmail,passwordHash(adminPassword),'owner',new Date().toISOString());
@@ -66,7 +66,8 @@ function seal(data){const iv=crypto.randomBytes(12);const cipher=crypto.createCi
 function unseal(data){const b=Buffer.from(data,'base64');const cipher=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));cipher.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([cipher.update(b.subarray(28)),cipher.final()]).toString());}
 function hash(t){return crypto.createHash('sha256').update(t).digest('hex');}
 function safe(a,b){if(!a||!b)return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&crypto.timingSafeEqual(x,y);}
-function send(res,code,payload,headers={}){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});res.end(JSON.stringify(payload));}
+function securityHeaders(){return {'Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()','X-Frame-Options':'DENY',...(isProd?{'Strict-Transport-Security':'max-age=31536000'}:{})};}
+function send(res,code,payload,headers={}){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...securityHeaders(),...headers});res.end(JSON.stringify(payload));}
 function deny(res,code=403,message='Access denied'){send(res,code,{error:message});}
 async function body(req){
  const chunks=[];let bytes=0;
@@ -119,7 +120,7 @@ function actionLimited(req,action,max,period){
 }
 function checkOrigin(req){const origin=req.headers.origin;if(!origin)return true;const host=req.headers.host;try{return new URL(origin).host===host;}catch{return false;}}
 function credential(req,dat){return dat?.code || req.headers['x-resume-code'];}
-function cacheFile(res,name){const types={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};const ext=path.extname(name);const p=path.join(root,'public',name);if(!fs.existsSync(p)){res.writeHead(404);return res.end('Not found');}res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; base-uri 'none'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'});fs.createReadStream(p).pipe(res);}
+function cacheFile(res,name){const types={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};const ext=path.extname(name);const p=path.join(root,'public',name);if(!fs.existsSync(p)){res.writeHead(404);return res.end('Not found');}res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; upgrade-insecure-requests",'X-Content-Type-Options':'nosniff',...securityHeaders()});fs.createReadStream(p).pipe(res);}
 async function exportXlsx(records){
  const rows=records.map(r=>{const raw=unseal(r.encrypted_data);const v={...normalize(raw)};if(raw.CY!==undefined)v.CY=raw.CY;
  if(v.AF==='Other'&&raw['form_only.native_language_other'])v.AF=raw['form_only.native_language_other'];
