@@ -40,7 +40,7 @@ try{
  await ready();
  await test('security regression: youth troop/guardian and public payload checks',async()=>{
   const base={role:'Youth Participants',firstName:'Synthetic',surname:'Youth',
-   dob:'2014-07-01',identificationNumber:'AUDITTESTYOUTH123',
+   dob:'2014-07-01',identificationNumber:'9001015009005',
    troop:'Cederberg',completedBy:'Parent / Legal Guardian',
    privacyAcknowledged:true,privacyVersion:'2026-12-v1'};
   assert.equal((await request('/api/drafts',{...base,completedBy:'Self'})).status,422);
@@ -50,7 +50,7 @@ try{
   assert.equal(created.status,201,JSON.stringify(created.body));
   assert.equal(created.body.values['form_only.troop_name'],'Cederberg');
   const auth={reference:created.body.reference,code:created.body.code};
-  const altered=await request('/api/drafts/save',{...auth,values:{S:'SOMEBODYELSESID'},section:0});
+  const altered=await request('/api/drafts/save',{...auth,values:{S:'9001015009006'},section:0});
   assert.equal(altered.status,422);
   const typed=await request('/api/drafts/save',{...auth,values:{Z:{nested:'invalid'}},section:0});
   assert.equal(typed.status,422);
