@@ -374,11 +374,51 @@ async function main(req,res){try{
  }
  if(req.method==='GET'&&req.url==='/api/admin/export/check')return send(res,200,{columns:197,template:'Template 26th WSJ Data.xlsx',mappingMode:process.env.EXPORT_DROPDOWN_MODE||'unconfirmed',productionReady:process.env.EXPORT_VERIFIED==='yes',warning:'Poland importer UUID-vs-label semantics and health/accessibility column values require authority verification.'});
  if(req.method==='POST'&&req.url==='/api/admin/export/preview'){if(!adminRole(req,['owner','exporter']))return deny(res);const rows=db.prepare("SELECT encrypted_data FROM registrations WHERE status IN ('Submitted','Approved','Exported') ORDER BY id").all();if(!rows.length)return deny(res,422,'No submitted registrations to preview');const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','TEST PREVIEW ONLY: importer format unverified');log(null,'export_preview',String(rows.length),adminSession(req)?.email||'');res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=WSJ-UNVERIFIED-PREVIEW.xlsx','Cache-Control':'no-store','X-Export-Status':'UNVERIFIED'});return res.end(buffer);}
- if(req.method==='POST'&&req.url==='/api/admin/export'){if(!adminRole(req,['owner','exporter']))return deny(res);
-  const dat=await body(req);if(process.env.EXPORT_VERIFIED!=='yes')return deny(res,409,'Production XLSX export is blocked pending importer mapping verification. Set EXPORT_VERIFIED=yes only after a template round-trip test.');
-  const rows=db.prepare("SELECT id,encrypted_data FROM registrations WHERE status='Approved' ORDER BY id").all();if(!rows.length)return deny(res,422,'No approved registrations');if(rows.some(r=>!String(unseal(r.encrypted_data).E||'').trim()))return deny(res,422,'At least one approved record is missing Patrol/Team ID');
-  const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','verified production export');for(const row of rows){db.prepare("UPDATE registrations SET status='Exported',updated_at=? WHERE id=?").run(stamp(),row.id);log(row.id,'exported','',adminSession(req)?.email||'');}res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="WSJ-Poland-Import.xlsx"','Cache-Control':'no-store'});return res.end(buffer);
+ if(req.method==='POST'&&req.url==='/api/admin/export'){
+  if(!adminRole(req,['owner','exporter']))return deny(res);
+  await body(req);
+  if(process.env.EXPORT_VERIFIED!=='yes')return deny(res,409,'Production export awaits confirmation of Poland importer dropdown value format.');
+  const rows=db.prepare("SELECT id,updated_at,encrypted_data FROM registrations WHERE status='Approved' ORDER BY id").all();
+  if(!rows.length)return deny(res,422,'No approved registrations available');
+  if(rows.some(r=>!String(unseal(r.encrypted_data).E||'').trim()))return deny(res,422,'At least one approved record lacks Patrol/Team ID');
+  const buffer=await exportXlsx(rows);
+  const sha=crypto.createHash('sha256').update(buffer).digest('hex');
+  const snapshot=JSON.stringify(rows.map(r=>({id:r.id,updated:r.updated_at})));
+  const actor=adminSession(req)?.email||'';
+  const batch=db.prepare('INSERT INTO export_batches(created_at,created_by,record_snapshot,sha256) VALUES (?,?,?,?)').run(stamp(),actor,snapshot,sha);
+  db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','Prepared batch #'+batch.lastInsertRowid+'; awaiting confirmed delivery');
+  log(null,'export_prepared','Batch '+batch.lastInsertRowid+', '+rows.length+' records',actor);
+  res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="WSJ-Poland-Import-Batch-'+batch.lastInsertRowid+'.xlsx"','Cache-Control':'no-store','X-Export-Batch-Id':String(batch.lastInsertRowid),'X-Export-SHA256':sha});
+  return res.end(buffer);
  }
+ if(req.method==='POST'&&req.url==='/api/admin/export/confirm'){
+  if(!adminRole(req,['owner','exporter']))return deny(res);
+  const dat=await body(req);
+  const batchId=Number(dat.batchId);
+  if(!Number.isSafeInteger(batchId)||batchId<1||dat.confirm!=='CONFIRM SENT TO POLAND')return deny(res,422,'Enter batch ID and exact delivery confirmation.');
+  const batch=db.prepare('SELECT * FROM export_batches WHERE id=?').get(batchId);
+  if(!batch)return deny(res,404,'Export batch not found');
+  if(batch.confirmed_at)return deny(res,409,'Export batch already confirmed');
+  const snapshot=JSON.parse(batch.record_snapshot);
+  if(!Array.isArray(snapshot)||!snapshot.length)return deny(res,422,'Empty export batch');
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const row of snapshot){
+    const current=db.prepare('SELECT status,updated_at FROM registrations WHERE id=?').get(row.id);
+    if(!current||current.status!=='Approved'||current.updated_at!==row.updated){
+     db.exec('ROLLBACK');
+     return deny(res,409,'A participant changed after the export was generated. Prepare a fresh batch.');
+    }
+   }
+   const now=stamp(),actor=adminSession(req)?.email||'';
+   for(const row of snapshot)db.prepare("UPDATE registrations SET status='Exported',updated_at=? WHERE id=?").run(now,row.id);
+   db.prepare('UPDATE export_batches SET confirmed_at=?,confirmed_by=? WHERE id=?').run(now,actor,batchId);
+   db.exec('COMMIT');
+   log(null,'export_confirmed','Batch '+batchId+', '+snapshot.length+' participants',actor);
+   return send(res,200,{confirmed:true,batchId,participants:snapshot.length,sha256:batch.sha256});
+  }catch(e){if(db.inTransaction)db.exec('ROLLBACK');throw e;}
+ }
+
  return deny(res,404,'Unknown API endpoint');
  }catch(e){if(e.status)return send(res,e.status,{error:e.message});console.error(e);return send(res,500,{error:'Unexpected server error'});}}
 http.createServer(main).listen(PORT,HOST,()=>console.log(`WSJ self-hosted listening on ${HOST}:${PORT}`));
