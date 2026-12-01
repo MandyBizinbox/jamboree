@@ -131,7 +131,7 @@ function renderInputs(section){const sectionNo=section.section.slice(0,2), qs=se
   let html=fieldSet(qs,['AG','AH','AI','AJ',...otherLanguages.flatMap(([name,cols])=>cols.split(' '))]);
   if(values.AF==='Other')html+=extraText('form_only.native_language_other','Please specify your native language',true);
   html+=`<div class="row">${otherLanguages.map(([name])=>radio(`form_only.language_${name.toLowerCase()}`,`Do you know ${name}?`)).join('')}</div>`;
-  html+=`<div class="table-scroll"><table class="matrix"><thead><tr><th>Language</th><th>Reading</th><th>Writing</th><th>Speaking</th><th>Listening</th></tr></thead><tbody><tr><th>English</th>${qs.filter(q=>['AG','AH','AI','AJ'].includes(q.column)).map(q=>`<td>${field(q,true)}</td>`).join('')}</tr>`;
+  html+=`<h3>English proficiency <span class="req">Required for everyone</span></h3><p class="note">Please rate the participant’s English reading, writing, speaking and listening skills, even if their native language is Afrikaans or another language. Selecting a native language does not replace this English assessment.</p><div class="table-scroll"><table class="matrix"><thead><tr><th>Language</th><th>Reading</th><th>Writing</th><th>Speaking</th><th>Listening</th></tr></thead><tbody><tr><th scope="row">English <span class="req">Required</span></th>${qs.filter(q=>['AG','AH','AI','AJ'].includes(q.column)).map(q=>`<td>${field(q,true)}</td>`).join('')}</tr>`;
   for(const [name,cols] of otherLanguages)if(values[`form_only.language_${name.toLowerCase()}`]==='Yes')html+=`<tr><th>${name}</th>${qs.filter(q=>cols.split(' ').includes(q.column)).map(q=>`<td>${field(q,true)}</td>`).join('')}</tr>`;
   return html+'</tbody></table></div>';
  }
