@@ -35,10 +35,23 @@ const privacyReady=noticeApproved&&gdprApproved;
 const turnstileSiteKey=process.env.TURNSTILE_SITE_KEY||'';
 const turnstileSecret=process.env.TURNSTILE_SECRET_KEY||'';
 if(Boolean(turnstileSiteKey)!==Boolean(turnstileSecret))throw Error('Set both Turnstile keys or neither');
-async function verifyTurnstile(data){
+const expectedTurnstileHostname=process.env.TURNSTILE_ALLOWED_HOSTNAME||'';
+function clientIp(req){
+ const peer=req.socket.remoteAddress||'unknown';
+ const fromProxy=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(peer);
+ const forwarded=String(req.headers['x-real-ip']||'');
+ return fromProxy&&/^[0-9a-fA-F:.]{3,45}$/.test(forwarded)?forwarded:peer;
+}
+async function verifyTurnstile(req,data){
  if(!turnstileSecret)return process.env.NODE_ENV!=='production';
+ if(process.env.NODE_ENV==='production'&&!expectedTurnstileHostname)return false;
  const token=String(data?.turnstileToken||'');if(!token||token.length>2048)return false;
- try{const response=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:new URLSearchParams({secret:turnstileSecret,response:token}),signal:AbortSignal.timeout(7000)});return (await response.json()).success===true;}catch{return false;}
+ try{
+  const params=new URLSearchParams({secret:turnstileSecret,response:token,remoteip:clientIp(req)});
+  const response=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:params,signal:AbortSignal.timeout(7000)});
+  const result=await response.json();
+  return result.success===true&&result.action==='registration'&&(!expectedTurnstileHostname||result.hostname===expectedTurnstileHostname);
+ }catch{return false;}
 }
 const adminPassword=process.env.CMT_ADMIN_PASSWORD||process.env.ADMIN_PASSWORD||'';if(adminPassword.length<14)throw Error('CMT_ADMIN_PASSWORD must contain at least 14 characters');
 const bootstrapEmail=(process.env.CMT_ADMIN_EMAIL||'cmt-staging@example.invalid').toLowerCase();if(process.env.NODE_ENV==='production' && bootstrapEmail.endsWith('@example.invalid'))throw Error('CMT_ADMIN_EMAIL must be explicitly set for production');
@@ -96,7 +109,7 @@ function redactRecord(data,privileged){if(privileged)return data;const copy={...
 const attempts=new Map();function throttle(req){const proxyLoopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);const forwarded=String(req.headers['x-real-ip']||'');const ip=proxyLoopback&&/^[0-9a-fA-F:.]+$/.test(forwarded)?forwarded:(req.socket.remoteAddress||'unknown');const now=Date.now();const old=attempts.get(ip)||{count:0,ts:now};if(now-old.ts>60000){old.count=0;old.ts=now;}old.count++;attempts.set(ip,old);if(attempts.size>10000){for(const [k,v] of attempts)if(now-v.ts>60000)attempts.delete(k);}return old.count>90;}
 const endpointAttempts=new Map();
 function actionLimited(req,action,max,period){
- const ip=String(req.headers['x-real-ip']||req.socket.remoteAddress||'unknown').slice(0,80),key=action+'|'+ip;
+ const ip=clientIp(req).slice(0,80),key=action+'|'+ip;
  const now=Date.now(),entry=endpointAttempts.get(key)||{start:now,count:0};
  if(now-entry.start>period){entry.start=now;entry.count=0;}entry.count++;endpointAttempts.set(key,entry);
  if(endpointAttempts.size>10000)for(const [k,v] of endpointAttempts)if(now-v.start>3600000)endpointAttempts.delete(k);
@@ -135,14 +148,14 @@ async function main(req,res){try{
  if(req.method==='POST'&&req.url==='/api/drafts'){
   if(!openForPublic(res))return;
   if(isProd&&!privacyReady)return deny(res,503,'CMT approval of the privacy notice and Polish GDPR agreement is required before collecting registrations.');
-  if(actionLimited(req,'create',5,3600000))return deny(res,429,'Too many new registration attempts; please try later.');
   const dat=await body(req);
-  if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');
+  if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');
   if(dat.privacyAcknowledged!==true||dat.privacyVersion!=='2026-12-v1')return deny(res,422,'Read and acknowledge the registration privacy notice before starting.');
   if(!validCalendarDate(dat.dob)||dat.dob>'2027-07-30'||dat.dob<'1900-01-01')return deny(res,422,'Enter a valid participant date of birth.');
   if(dat.role==='Youth Participants'&&dat.completedBy!=='Parent / Legal Guardian')return deny(res,422,'Only parents or legal guardians may complete youth registration.');
   if(dat.role==='Youth Participants'&&(!dat.troop||!activeTroops().includes(dat.troop)))return deny(res,422,'Please select an approved troop. Contact CMT if your troop is not listed.');
   if(normalizedId(dat.identificationNumber).length<6||normalizedId(dat.identificationNumber).length>30)return deny(res,422,'Enter a valid participant identification or passport number.');const values={A:dat.role||'',M:dat.dob||'',F:dat.firstName||'',G:dat.surname||'',Y:'South Africa',CB:'South Africa',BV:'South Africa',EB:'South Africa',BM:'South African',DT:'South African',AA:'+27',S:normalizedId(dat.identificationNumber),'form_only.completed_by':dat.completedBy||'','form_only.privacy_notice_version':dat.privacyVersion,'form_only.troop_name':dat.role==='Youth Participants'?dat.troop||'':''};if(!fieldMap.A.options.some(o=>o.label===values.A))return deny(res,422,'Choose a valid registration role');values.E='';
+  if(actionLimited(req,'create',30,3600000))return deny(res,429,'Too many new registrations from this connection. Please contact CMT for assistance.');
   const reference=`WSJ-${crypto.randomBytes(7).toString('hex').toUpperCase()}`;const code=crypto.randomBytes(32).toString('base64url');const now=stamp();const expiry=new Date(Date.now()+30*86400000).toISOString();
   if(db.prepare('SELECT registration_id FROM participant_identity WHERE identity_hash=?').get(identityHash(values.S)))return deny(res,409,'A registration may already exist for this participant. Use recovery details or contact CMT.');
   const r=db.prepare('INSERT INTO registrations(reference,resume_hash,resume_expires,status,encrypted_data,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(reference,hash(code),expiry,'Draft',seal(values),now,now);
@@ -152,7 +165,7 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/drafts/resume'){
   if(actionLimited(req,'resume',10,900000))return deny(res,429,'Too many recovery attempts; retry later.');
-  const dat=await body(req);if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid, expired, revoked, or submitted resume credential');
+  const dat=await body(req);if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid, expired, revoked, or submitted resume credential');
   return send(res,200,{reference:r.reference,status:r.status,values:unseal(r.encrypted_data),expires:r.resume_expires});
  }
  if(req.method==='POST'&&req.url==='/api/drafts/save'){
@@ -172,7 +185,7 @@ async function main(req,res){try{
  if(req.method==='POST'&&req.url==='/api/drafts/check'){if(actionLimited(req,'check',40,900000))return deny(res,429,'Too many validation attempts. Retry later.');const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid draft credentials');const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{},original)});return send(res,200,{issues:validateAll(v),sectionCount:publicSchema.length});}
  if(req.method==='POST'&&req.url==='/api/drafts/submit'){
   if(actionLimited(req,'submit',15,3600000))return deny(res,429,'Too many submission attempts; retry later.');
-  const dat=await body(req);if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
+  const dat=await body(req);if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
   if(!registrationOpen()&&r.status!=='Needs correction')return deny(res,403,'Public registration has closed; only CMT-authorised corrections remain available.');
   if(isProd&&!privacyReady)return deny(res,503,'Official consent documents are not yet approved.');
   const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{},original)});
