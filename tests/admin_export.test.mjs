@@ -9,9 +9,9 @@ try{await ready();await test('named CMT login, protected export, configuration a
  let [n]=await call('/api/admin/list');assert.equal(n,401);
  let [l,login]=await call('/api/admin/login',{email:'owner@example.test',password:'SecureAdminPassword123!'});assert.equal(l,200);assert.equal(login.role,'owner');
  let [p]=await call('/api/admin/troops',{troops:['Example Troop']});assert.equal(p,200);
- let [rosterUpload,recorded]=await call('/api/admin/roster',{records:[{name:'Synthetic Participant',identificationNumber:'ADMIN001001',role:'Youth Participants',troop:'Example Troop'}]});assert.equal(rosterUpload,200);assert.equal(recorded.imported,1);
+ let [rosterUpload,recorded]=await call('/api/admin/roster',{records:[{name:'Synthetic Participant',identificationNumber:'9001015009004',role:'Youth Participants',troop:'Example Troop'}]});assert.equal(rosterUpload,200);assert.equal(recorded.imported,1);
  let [rosterBefore,before]=await call('/api/admin/roster');assert.equal(rosterBefore,200);assert.equal(before.records[0].status,'Outstanding');
- let [newstatus,created]=await call('/api/drafts',{role:'Youth Participants',dob:'2014-12-03',firstName:'Synthetic',surname:'Participant',troop:'Example Troop',identificationNumber:'ADMIN001001',completedBy:'Parent / Legal Guardian',privacyAcknowledged:true,privacyVersion:'2026-12-v1'});assert.equal(newstatus,201);
+ let [newstatus,created]=await call('/api/drafts',{role:'Youth Participants',dob:'2014-12-03',firstName:'Synthetic',surname:'Participant',troop:'Example Troop',identificationNumber:'9001015009004',completedBy:'Parent / Legal Guardian',privacyAcknowledged:true,privacyVersion:'2026-12-v1'});assert.equal(newstatus,201);
  let [rosterAfter,after]=await call('/api/admin/roster');assert.equal(rosterAfter,200);assert.equal(after.records[0].status,'Draft');
  let [check,c]=await call('/api/drafts/check',{reference:created.reference,code:created.code,values:{}});assert.equal(check,200);assert.ok(c.issues.length>10);
  let [up]=await call('/api/admin/update',{reference:created.reference,values:{E:'Example Troop',CY:'Poland',DD:'Lech Walesa Airport',DE:'2027-07-30'}});assert.equal(up,200);
