@@ -337,7 +337,26 @@ async function main(req,res){try{
  if(req.method==='POST'&&req.url==='/api/admin/record'){
   const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
  }
- if(req.method==='POST'&&req.url==='/api/admin/update') {if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const travel=columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1);const allowed=['E','CY',...travel];const patch=Object.fromEntries(Object.entries(dat.values||{}).filter(([k,v])=>allowed.includes(k)&&typeof v==='string'&&v.length<200));const v={...unseal(r.encrypted_data),...patch};db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(v),stamp(),r.id);log(r.id,'admin_updated',Object.keys(patch).join(','),adminSession(req)?.email||'');return send(res,200,{updated:true});}
+ if(req.method==='POST'&&req.url==='/api/admin/update') {if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const travel=columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1);const allowed=['E','CY',...travel];const patch=Object.fromEntries(Object.entries(dat.values||{}).filter(([k,v])=>allowed.includes(k)&&typeof v==='string'&&v.length<200));const original=unseal(r.encrypted_data);
+  if(Object.prototype.hasOwnProperty.call(dat.values||{},'form_only.jamboree_number')){
+   if(typeof dat.values['form_only.jamboree_number']!=='string'||!validJamboreeNumber(dat.values['form_only.jamboree_number']))return deny(res,422,'Invalid Jamboree Number');
+   patch['form_only.jamboree_number']=normalizeJamboreeNumber(dat.values['form_only.jamboree_number']);
+  }
+  const v={...original,...patch};
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   if(Object.prototype.hasOwnProperty.call(patch,'form_only.jamboree_number')){
+    const updated=patch['form_only.jamboree_number'];
+    const collision=updated?db.prepare('SELECT registration_id FROM registration_numbers WHERE number_hash=?').get(jamboreeHash(updated)):null;
+    if(collision&&collision.registration_id!==r.id){db.exec('ROLLBACK');return deny(res,409,'This Jamboree Number belongs to another participant');}
+    db.prepare('DELETE FROM registration_numbers WHERE registration_id=?').run(r.id);
+    if(updated)db.prepare('INSERT INTO registration_numbers(number_hash,registration_id) VALUES (?,?)').run(jamboreeHash(updated),r.id);
+   }
+   db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(v),stamp(),r.id);
+   db.exec('COMMIT');
+  }catch(err){db.exec('ROLLBACK');throw err;}
+  log(r.id,'admin_updated',Object.keys(patch).join(','),adminSession(req)?.email||'');
+  return send(res,200,{updated:true});}
  if(req.method==='POST'&&req.url==='/api/admin/correction-code'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r||r.status!=='Needs correction')return deny(res,422,'Record must have Needs correction status');const code=crypto.randomBytes(32).toString('base64url');const expiry=new Date(Date.now()+14*86400000).toISOString();db.prepare('UPDATE registrations SET resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(hash(code),expiry,stamp(),r.id);log(r.id,'correction_code_issued','',adminSession(req)?.email||'');return send(res,200,{reference:r.reference,code,expires:expiry,warning:'Share code securely with participant. Shown once only.'});}
  if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:[]};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'||dat.status==='Submitted'){const v=unseal(r.encrypted_data);if(!r.submitted_at)return deny(res,422,'A participant must complete final submission and consent before approval.');const errors=validateAll(normalize(v));if(errors.length)return send(res,422,{errors});if(dat.status==='Approved'&&!String(v.E||'').trim())return deny(res,422,'Assign a patrol/team before approving.');}db.prepare('UPDATE registrations SET status=?,resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(dat.status,hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),r.id);log(r.id,'status_'+dat.status,'',adminSession(req)?.email||'');return send(res,200,{status:dat.status});}
  if(req.method==='GET'&&req.url==='/api/admin/audit'){if(!adminRole(req,['owner']))return deny(res);const rows=db.prepare('SELECT registration_id,action,timestamp,note,actor_email FROM audit ORDER BY id DESC LIMIT 100').all();return send(res,200,{events:rows});}
