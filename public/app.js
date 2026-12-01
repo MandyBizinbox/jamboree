@@ -222,25 +222,41 @@ function startPage(){reference='';resumeCode='';values={};step=0;clearMsg();app.
 }
 function showRecovery(){
  clearMsg();
- app.innerHTML=`<div class="card"><h2>Save or email your draft recovery details</h2>
- <p class="intro">Use the registration reference and private recovery code to return to this application. The code expires after 30 days. Keep it private and do not forward the message to anyone else.</p>
- <div class="field"><label>Registration Reference</label><div class="refs">${esc(reference)}</div></div>
- <div class="field"><label>Private Recovery Code</label><div class="refs">${esc(resumeCode)}</div></div>
- <h3>Email recovery details to the person completing this registration</h3>
- <p class="note">Enter and confirm the email address you control. We will send only the reference and recovery code, not the participant's ID, medical information, or registration answers. The email can be sent once and cannot be redirected afterward.</p>
- <div class="field"><label for="recovery-email">Recovery Email Address</label><input id="recovery-email" type="email" autocomplete="email" placeholder="applicant@example.com"></div>
- <div class="field"><label for="recovery-email-confirm">Confirm Recovery Email Address</label><input id="recovery-email-confirm" type="email" autocomplete="off" placeholder="Re-enter email address"></div>
- <div class="actions"><button id="email-recovery">Email My Recovery Details</button><button id="copy">Copy Recovery Details</button><button class="primary" id="begin">Continue to Registration</button></div>
- <p class="note">If email is not configured or delivery fails, copy and store these details safely, then continue.</p></div>`;
- $('#copy').onclick=()=>navigator.clipboard.writeText(`WSJ Registration\nReference: ${reference}\nRecovery code: ${resumeCode}`).then(()=>msg('Copied to clipboard')).catch(()=>msg('Copy manually; browser clipboard unavailable.',true));
+ app.innerHTML=`<div class="card"><h2>Email your registration link</h2>
+ <p class="intro">We'll email you a private link to resume this registration later. The link expires after 30 days. Keep it safe and don't forward it.</p>
+ <div class="field"><label for="recovery-email">Your Email Address</label><input id="recovery-email" type="email" autocomplete="email" placeholder="you@example.com"></div>
+ <div class="field"><label for="recovery-email-confirm">Confirm Email Address</label><input id="recovery-email-confirm" type="email" autocomplete="off" placeholder="Re-enter your email address"></div>
+ <div class="actions"><button class="primary" id="email-recovery">Email My Resume Link</button><button id="begin" disabled>Continue to Registration</button></div>
+ <p id="recovery-status" class="note">Send the email first so you can return to your draft.</p>
+ <div id="recovery-fallback" hidden></div></div>`;
  $('#email-recovery').onclick=async()=>{
   const button=$('#email-recovery');button.disabled=true;
   try{
    const email=$('#recovery-email').value.trim(),confirmEmail=$('#recovery-email-confirm').value.trim();
-   if(!email||email.toLowerCase()!==confirmEmail.toLowerCase())throw Error('Enter the same valid recovery email address twice.');
+   if(!email||email.toLowerCase()!==confirmEmail.toLowerCase())throw Error('Enter the same valid email address twice.');
    const result=await api('/api/drafts/recovery-email',{reference,code:resumeCode,email,confirmEmail});
-   if(result.sent){$('#recovery-email').disabled=true;$('#recovery-email-confirm').disabled=true;button.textContent='Recovery Email Sent';msg('Recovery details sent. Keep your own copy as well.');return;}
-  }catch(e){msg(e.message,true);}
+   if(result.sent){
+    $('#recovery-email').disabled=true;$('#recovery-email-confirm').disabled=true;
+    button.textContent='Email Sent';$('#begin').disabled=false;
+    $('#recovery-status').textContent='Your resume link has been emailed. Check your inbox and spam folder. You can continue now.';
+    msg('Amazon SES accepted the email. Check your inbox for the private resume link.');return;
+   }
+  }catch(e){
+   msg(e.message,true);
+   // Do not strand applicants when SES is unavailable. Reveal the manual
+   // recovery values only when delivery fails, not by default.
+   const fallback=$('#recovery-fallback');fallback.hidden=false;
+   fallback.innerHTML=`<p class="note">Email could not be sent. Save these details somewhere private before continuing:</p>
+    <div class="field"><label>Registration Reference</label><div class="refs">${esc(reference)}</div></div>
+    <div class="field"><label>Private Recovery Code</label><div class="refs">${esc(resumeCode)}</div></div>
+    <button type="button" id="copy-fallback">Copy Recovery Details</button>`;
+   $('#copy-fallback').onclick=async()=>{
+    try{await navigator.clipboard.writeText(`WSJ Registration\\nReference: ${reference}\\nRecovery code: ${resumeCode}`);msg('Recovery details copied. Store them privately.');}
+    catch{msg('Copy the displayed reference and code manually.',true);}
+   };
+   $('#recovery-status').textContent='You can proceed without an email, but you must save the displayed reference and code to resume later.';
+   $('#begin').disabled=false;
+  }
   button.disabled=false;
  };
  $('#begin').onclick=()=>{step=0;renderSection()};
@@ -387,4 +403,21 @@ async function userManager(){
  }catch(e){msg(e.message,true)}
 }
 async function formBuilder(){try{const r=await api('/api/admin/form-fields');const name=await api('/api/admin/me');app.innerHTML=`<div class="card"><button id="backadmin">← Dashboard</button><h2>Form Label Manager</h2><p class="intro">Edit only participant-facing labels. Original Excel columns, dropdown export identifiers, approved requirements and conditional logic cannot be changed here.</p><div class="field"><label>Filter field</label><input id="filter" placeholder="Search by label, column or section"></div><div id="editable"></div></div>`;$('#backadmin').onclick=dashboard;const draw=()=>{const q=$('#filter').value.toLowerCase();$('#editable').innerHTML=r.fields.filter(x=>`${x.section} ${x.column} ${x.label}`.toLowerCase().includes(q)).slice(0,60).map(f=>`<div class="field field-edit"><label>${esc(f.column)} · ${esc(f.section)}</label><div class="row"><input data-edit="${esc(f.column)}" value="${esc(f.label)}"><button data-save-label="${esc(f.column)}">Save Label</button></div><small>Source field: ${esc(f.original||'')}</small></div>`).join('');document.querySelectorAll('[data-save-label]').forEach(b=>b.onclick=async()=>{try{await api('/api/admin/form-fields',{column:b.dataset.saveLabel,label:document.querySelector(`[data-edit="${b.dataset.saveLabel}"]`).value});msg('Updated '+b.dataset.saveLabel+' display label');}catch(e){msg(e.message,true)}});};$('#filter').oninput=draw;draw();}catch(e){if(/login|required/i.test(e.message))loginPage();else msg(e.message,true)}}
-(async()=>{try{schema=await api('/api/schema');schema.countries=(await api('/api/countries')).countries;if(location.pathname==='/cmt/form-builder')await formBuilder();else if(location.pathname.startsWith('/cmt'))await dashboard();else startPage();}catch(e){msg(e.message,true)}})();
+(async()=>{try{schema=await api('/api/schema');schema.countries=(await api('/api/countries')).countries;if(location.pathname==='/cmt/form-builder')await formBuilder();else if(location.pathname.startsWith('/cmt'))await dashboard();else {
+ const saved=new URLSearchParams(location.hash.startsWith('#')?location.hash.slice(1):'').get('resume');
+ // Strip the credential-bearing URL fragment before displaying the page or
+ // loading the third-party challenge script. The token is never sent in HTTP URLs.
+ if(location.hash)history.replaceState(null,'',location.pathname+location.search);
+ startPage();
+ if(saved){
+  const match=/^(WSJ-[A-Z0-9-]{6,80})\\.([A-Za-z0-9_-]{24,256})$/.exec(saved);
+  if(match){
+   $('#ref').value=match[1];$('#secret').value=match[2];
+   $('#resume-registration-heading').textContent='Resume From Your Email';
+   const info=$('#resume-registration-heading').nextElementSibling;
+   if(info)info.textContent='Your private link is ready. Complete the security check, then select Resume Saved Draft.';
+   $('#resume').textContent='Continue My Registration';
+  }else msg('This resume link is invalid. Request help from CMT or use your saved reference and code.',true);
+ }
+}
+}catch(e){msg(e.message,true)}})();
