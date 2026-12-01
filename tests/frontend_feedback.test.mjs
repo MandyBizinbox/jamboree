@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 
 test('South African ID is the only identity number entered at the start',()=>{
- assert.match(js,/<label for="identity">South African ID Number<\/label>/);
+ assert.match(js,/<label for="identity">Participant South African ID Number<\/label>/);
  assert.match(js,/pattern="\[0-9\]\{13\}"/);
  assert.match(js,/if\(c==='S'\)return ''/);
  assert.doesNotMatch(js,/Participant ID \/ Passport Number/);
