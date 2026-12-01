@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {normalize,validateAll,visible,required,options,publicSections} from '../rules.mjs';
 const base={A:'International Service Team',E:'',F:'Synthetic',G:'Adult',M:'1988-04-12',
- 'form_only.consent':true,'form_only.completed_by':'Self','form_only.guardian_authority':true,AA:'+27721234567',DV:'+27721234567',BO:'+27721234567','form_only.previous_jamboree':'No',
+ B:'Yes','form_only.consent':true,'form_only.health_consent':true,'form_only.privacy_notice_version':'2026-12-v1','form_only.consent_name':'Synthetic Adult','form_only.completed_by':'Self','form_only.guardian_authority':true,AA:'+27721234567',DV:'+27721234567',BO:'+27721234567','form_only.previous_jamboree':'No',
  'form_only.language_french':'No','form_only.language_spanish':'No','form_only.language_arabic':'No',
  'form_only.regular_medication':'No','form_only.mobility_needs_screen':'No','form_only.disability_screen':'No',
  'form_only.nationality_changed':'No','form_only.additional_nationalities':'No','form_only.has_employer':'No','form_only.emergency_address_reuse':'No',
