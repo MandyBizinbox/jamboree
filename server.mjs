@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {validateSmtpSettings,validRecoveryEmail,sendSmtpEmail,verifySmtp,recoveryMessage} from './smtp.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
@@ -18,7 +19,7 @@ function patrols(){return JSON.parse(fs.readFileSync(path.join(root,'config','pa
 function savePatrols(p){fs.writeFileSync(path.join(DATA_DIR,'patrols.json'),JSON.stringify(p,null,2));}
 function activePatrols(){const f=path.join(DATA_DIR,'patrols.json');return fs.existsSync(f)?JSON.parse(fs.readFileSync(f,'utf8')):patrols();}
 function activeTroops(){try{const stored=db.prepare("SELECT setting_value FROM portal_settings WHERE setting_key='troop_names'").get()?.setting_value;return stored?JSON.parse(stored):JSON.parse(fs.readFileSync(path.join(root,'config','troops.json'),'utf8'));}catch{return [];}}
-db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS registrations(id INTEGER PRIMARY KEY,reference TEXT UNIQUE NOT NULL, resume_hash TEXT NOT NULL, resume_expires TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Draft', encrypted_data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, submitted_at TEXT);CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, registration_id INTEGER, action TEXT NOT NULL, timestamp TEXT NOT NULL, note TEXT);CREATE TABLE IF NOT EXISTS export_runs(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,record_count INTEGER NOT NULL,mode TEXT NOT NULL,note TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_sessions(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,token_hash TEXT UNIQUE NOT NULL,expires_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS field_overrides(column_id TEXT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE IF NOT EXISTS participant_identity(identity_hash TEXT PRIMARY KEY, registration_id INTEGER NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS expected_participants(identity_hash TEXT PRIMARY KEY, encrypted_entry TEXT NOT NULL, imported_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS portal_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS consent_records(id INTEGER PRIMARY KEY,registration_id INTEGER NOT NULL,created_at TEXT NOT NULL,encrypted_details TEXT NOT NULL); CREATE TABLE IF NOT EXISTS registration_numbers(number_hash TEXT PRIMARY KEY,registration_id INTEGER UNIQUE NOT NULL); CREATE TABLE IF NOT EXISTS deletion_audit(id INTEGER PRIMARY KEY,deleted_at TEXT NOT NULL,actor TEXT NOT NULL,record_count INTEGER NOT NULL,reason TEXT NOT NULL); CREATE TABLE IF NOT EXISTS export_batches(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,created_by TEXT NOT NULL,record_snapshot TEXT NOT NULL,sha256 TEXT NOT NULL,confirmed_at TEXT,confirmed_by TEXT); `);
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS registrations(id INTEGER PRIMARY KEY,reference TEXT UNIQUE NOT NULL, resume_hash TEXT NOT NULL, resume_expires TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Draft', encrypted_data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, submitted_at TEXT);CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, registration_id INTEGER, action TEXT NOT NULL, timestamp TEXT NOT NULL, note TEXT);CREATE TABLE IF NOT EXISTS export_runs(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,record_count INTEGER NOT NULL,mode TEXT NOT NULL,note TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_sessions(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,token_hash TEXT UNIQUE NOT NULL,expires_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS field_overrides(column_id TEXT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE IF NOT EXISTS participant_identity(identity_hash TEXT PRIMARY KEY, registration_id INTEGER NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS expected_participants(identity_hash TEXT PRIMARY KEY, encrypted_entry TEXT NOT NULL, imported_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS portal_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS consent_records(id INTEGER PRIMARY KEY,registration_id INTEGER NOT NULL,created_at TEXT NOT NULL,encrypted_details TEXT NOT NULL); CREATE TABLE IF NOT EXISTS registration_numbers(number_hash TEXT PRIMARY KEY,registration_id INTEGER UNIQUE NOT NULL); CREATE TABLE IF NOT EXISTS deletion_audit(id INTEGER PRIMARY KEY,deleted_at TEXT NOT NULL,actor TEXT NOT NULL,record_count INTEGER NOT NULL,reason TEXT NOT NULL); CREATE TABLE IF NOT EXISTS export_batches(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,created_by TEXT NOT NULL,record_snapshot TEXT NOT NULL,sha256 TEXT NOT NULL,confirmed_at TEXT,confirmed_by TEXT); CREATE TABLE IF NOT EXISTS recovery_email(registration_id INTEGER PRIMARY KEY,encrypted_address TEXT NOT NULL,created_at TEXT NOT NULL,emailed_at TEXT); `);
 if(!db.prepare('PRAGMA table_info(audit)').all().some(column=>column.name==='actor_email'))db.exec('ALTER TABLE audit ADD COLUMN actor_email TEXT');
 const secret=process.env.APP_ENCRYPTION_KEY||'';if(!/^[0-9a-fA-F]{64}$/.test(secret))throw Error('APP_ENCRYPTION_KEY must be 64 hexadecimal characters (32 bytes)');
 const key=Buffer.from(secret,'hex');
@@ -79,6 +80,18 @@ const sessionSecret=process.env.SESSION_SECRET||'';if(sessionSecret.length<32||(
 const log=(id,action,note='',actor='public_or_system')=>db.prepare('INSERT INTO audit(registration_id,action,timestamp,note,actor_email) VALUES (?,?,?,?,?)').run(id,action,new Date().toISOString(),note,actor);
 function seal(data){const iv=crypto.randomBytes(12);const cipher=crypto.createCipheriv('aes-256-gcm',key,iv);const enc=Buffer.concat([cipher.update(JSON.stringify(data),'utf8'),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),enc]).toString('base64');}
 function unseal(data){const b=Buffer.from(data,'base64');const cipher=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));cipher.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([cipher.update(b.subarray(28)),cipher.final()]).toString());}
+function smtpSettings(){
+ const row=db.prepare("SELECT setting_value FROM portal_settings WHERE setting_key='smtp_settings'").get();
+ if(!row)return null;
+ try{return unseal(row.setting_value);}catch{return null;}
+}
+function safeSmtpSettings(settings){
+ if(!settings)return {configured:false};
+ return {configured:!!settings.password,host:settings.host,port:settings.port,fromEmail:settings.fromEmail,fromName:settings.fromName,username:settings.username,passwordConfigured:!!settings.password};
+}
+function safeRecoveryTarget(row){
+ try{return unseal(row.encrypted_address).email;}catch{return null;}
+}
 function hash(t){return crypto.createHash('sha256').update(t).digest('hex');}
 function safe(a,b){if(!a||!b)return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&crypto.timingSafeEqual(x,y);}
 function securityHeaders(){return {'Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()','X-Frame-Options':'DENY',...(isProd?{'Strict-Transport-Security':'max-age=31536000'}:{})};}
@@ -187,6 +200,30 @@ async function main(req,res){try{
   log(r.lastInsertRowid,'created');
   return send(res,201,{reference,code,expires:expiry,values});
  }
+ if(req.method==='POST'&&req.url==='/api/drafts/recovery-email'){
+  if(actionLimited(req,'recovery_email',6,3600000))return deny(res,429,'Too many recovery email attempts. Please try later.');
+  const data=await body(req);
+  const row=getRow(data.reference);
+  if(!authorized(row,credential(req,data)))return deny(res,401,'Invalid or expired recovery credentials');
+  if(row.status!=='Draft'&&row.status!=='Needs correction')return deny(res,409,'Recovery details can only be emailed for an editable registration');
+  const address=String(data.email||'').trim().toLowerCase();
+  if(!validRecoveryEmail(address)||address!==String(data.confirmEmail||'').trim().toLowerCase())return deny(res,422,'Recovery email addresses must be valid and match');
+  const existing=db.prepare('SELECT encrypted_address,emailed_at FROM recovery_email WHERE registration_id=?').get(row.id);
+  if(existing){
+   const previous=safeRecoveryTarget(existing);
+   if(previous!==address)return deny(res,409,'This draft already has a recovery email. Contact CMT to change it.');
+   if(existing.emailed_at)return deny(res,409,'Recovery details have already been sent to this email. Keep your saved recovery code safe.');
+  }
+  const settings=smtpSettings();
+  if(!settings)return deny(res,503,'Email delivery is not configured. Copy your recovery details and continue.');
+  // The recovery code is already known to this authenticated draft creator; it is never stored as plaintext.
+  // Only the exact address they bind on this one-time screen may receive it.
+  try{await sendSmtpEmail(settings,address,'Your World Scout Jamboree registration recovery details',recoveryMessage(row.reference,data.code,row.resume_expires));}
+  catch(e){log(row.id,'recovery_email_failed','SMTP delivery failed');return deny(res,502,'Email could not be delivered. Copy your recovery details and try again.');}
+  db.prepare('INSERT INTO recovery_email(registration_id,encrypted_address,created_at,emailed_at) VALUES (?,?,?,?) ON CONFLICT(registration_id) DO UPDATE SET emailed_at=excluded.emailed_at').run(row.id,seal({email:address}),stamp(),stamp());
+  log(row.id,'recovery_email_sent','Recipient stored encrypted');
+  return send(res,200,{sent:true});
+ }
  if(req.method==='POST'&&req.url==='/api/drafts/resume'){
   if(actionLimited(req,'resume',10,900000))return deny(res,429,'Too many recovery attempts; retry later.');
   const dat=await body(req);if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid, expired, revoked, or submitted resume credential');
@@ -233,6 +270,32 @@ async function main(req,res){try{
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
  if(req.method==='GET'&&req.url==='/api/admin/form-fields')return send(res,200,{fields:publicSchema.flatMap(s=>s.questions.map(q=>({section:s.section,column:q.column,label:q.label,original:fieldMap[q.column]?.field,kind:fieldMap[q.column]?.type})))});
  if(req.method==='POST'&&req.url==='/api/admin/form-fields'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);if(!fieldMap[dat.column]||typeof dat.label!=='string'||!dat.label.trim()||dat.label.length>150)return deny(res,422,'Invalid field or label');db.prepare('INSERT INTO field_overrides(column_id,label) VALUES(?,?) ON CONFLICT(column_id) DO UPDATE SET label=excluded.label').run(dat.column,dat.label.trim());log(null,'label_updated',dat.column,adminSession(req)?.email||'');return send(res,200,{saved:true});}
+ if(req.method==='GET'&&req.url==='/api/admin/smtp'){
+  if(!adminRole(req,['owner']))return deny(res);
+  return send(res,200,{smtp:safeSmtpSettings(smtpSettings())});
+ }
+ if(req.method==='POST'&&req.url==='/api/admin/smtp'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const data=await body(req),previous=smtpSettings(),payload={...data};
+  if(!Object.prototype.hasOwnProperty.call(data,'password')||data.password==='')payload.password=previous?.password||'';
+  let settings;try{settings=validateSmtpSettings(payload);}catch(err){return deny(res,422,err.message);}
+  if(!settings.password)return deny(res,422,'SMTP password is required');
+  db.prepare("INSERT INTO portal_settings(setting_key,setting_value) VALUES ('smtp_settings',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").run(seal(settings));
+  log(null,'smtp_config_updated',settings.host,adminSession(req)?.email||'');
+  return send(res,200,{saved:true,smtp:safeSmtpSettings(settings)});
+ }
+ if(req.method==='POST'&&req.url==='/api/admin/smtp/test'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const data=await body(req),settings=smtpSettings();
+  if(!settings)return deny(res,422,'Save SMTP settings first');
+  const recipient=String(data.to||'').trim().toLowerCase();
+  if(!validRecoveryEmail(recipient))return deny(res,422,'Enter a valid email address');
+  if(actionLimited(req,'smtp_test',4,3600000))return deny(res,429,'SMTP test limit reached. Retry later.');
+  try{await verifySmtp(settings);await sendSmtpEmail(settings,recipient,'WSJ CMT SMTP test','This is a test of the World Scout Jamboree CMT SMTP delivery. No registration information is included.');}
+  catch(e){log(null,'smtp_test_failed','Delivery failed',adminSession(req)?.email||'');return deny(res,502,'SMTP connection or delivery failed. Verify server, port, credentials, TLS and sender authorization.');}
+  log(null,'smtp_test_sent','SMTP test sent',adminSession(req)?.email||'');
+  return send(res,200,{sent:true});
+ }
  if(req.method==='GET'&&req.url==='/api/admin/me')return send(res,200,{user:adminSession(req)});
  if(req.method==='GET'&&req.url==='/api/admin/users'){if(!adminRole(req,['owner']))return deny(res);return send(res,200,{users:db.prepare('SELECT id,email,role,active,created_at FROM cmt_users ORDER BY id').all()});}
  if(req.method==='POST'&&req.url==='/api/admin/users'){if(!adminRole(req,['owner']))return deny(res);const d=await body(req);const email=String(d.email||'').trim().toLowerCase();if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||!['owner','reviewer','medical','exporter'].includes(d.role)||String(d.password||'').length<14)return deny(res,422,'Valid email, role and password of 14+ characters required');try{db.prepare('INSERT INTO cmt_users(email,password_hash,role,created_at) VALUES (?,?,?,?)').run(email,passwordHash(d.password),d.role,stamp());log(null,'cmt_user_created',email,adminSession(req)?.email||'');return send(res,201,{created:true});}catch{return deny(res,409,'Email already exists');}}
@@ -277,6 +340,7 @@ async function main(req,res){try{
     db.prepare('DELETE FROM registration_numbers WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM participant_identity WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM consent_records WHERE registration_id=?').run(row.id);
+    db.prepare('DELETE FROM recovery_email WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM audit WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM registrations WHERE id=?').run(row.id);
    }
