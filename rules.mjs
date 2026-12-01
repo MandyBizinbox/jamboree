@@ -31,7 +31,28 @@ export const clientOverrides={
 };
 for(const [i,c] of guardianColumns.entries()) clientOverrides[c]=['First Name','Surname','Relationship','Other Relationship','Nationality','Email Address','Phone Number','Preferred Language','Street Address','Address Line 2','City / Town','Province','Postal Code','Country'][i];
 for(const [i,c] of emergencyColumns.entries()) clientOverrides[c]=['First Name','Surname','Relationship','Other Relationship','Nationality','Email Address','Phone Number','Street Address','Address Line 2','City / Town','Province','Postal Code','Country'][i];
-export const isMinor = (v,referenceDate=process.env.MINOR_REFERENCE_DATE || new Date().toISOString().slice(0,10)) => { const dob=v?.M; if(!/^\d{4}-\d\d-\d\d$/.test(dob||'')) return null; const date=new Date(`${dob}T12:00:00Z`);if(Number.isNaN(date.valueOf())) return null;const ref=new Date(`${referenceDate}T12:00:00Z`);let age=ref.getUTCFullYear()-date.getUTCFullYear();if(ref.getUTCMonth()<date.getUTCMonth()||(ref.getUTCMonth()===date.getUTCMonth()&&ref.getUTCDate()<date.getUTCDate()))age--;return age<18; };
+export function validCalendarDate(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+ const d=new Date(value+'T12:00:00Z');
+ return !Number.isNaN(d.valueOf())&&d.toISOString().slice(0,10)===value;
+}
+export const isMinor=(v,referenceDate=process.env.MINOR_REFERENCE_DATE||'2027-07-30')=>{
+ if(!validCalendarDate(v?.M)||!validCalendarDate(referenceDate))return null;
+ const birth=new Date(v.M+'T12:00:00Z'),ref=new Date(referenceDate+'T12:00:00Z');
+ let age=ref.getUTCFullYear()-birth.getUTCFullYear();
+ if(ref.getUTCMonth()<birth.getUTCMonth()||(ref.getUTCMonth()===birth.getUTCMonth()&&ref.getUTCDate()<birth.getUTCDate()))age--;
+ return age<18;
+};
+export const needsGuardian=v=>v?.A==='Youth Participants'||isMinor(v)===true;
+export function validEmail(value){
+ if(typeof value!=='string'||value.length>254||value.length<3)return false;
+ const at=value.indexOf('@');if(at<=0||at!==value.lastIndexOf('@')||at>64)return false;
+ const local=value.slice(0,at),domain=value.slice(at+1);
+ if(!domain||domain.length>253||!domain.includes('.')||domain.startsWith('.')||domain.endsWith('.'))return false;
+ for(const ch of value)if(ch.charCodeAt(0)<=32||ch.charCodeAt(0)===127)return false;
+ if(local.includes('..')||domain.includes('..'))return false;
+ return true;
+}
 export function roleIsIST(v){return v.A==='International Service Team';}
 export function condition(v,c){ if(!c) return true; for(const [key,expected] of Object.entries(c)){const actual=key.startsWith('form_only.')?v[key]:v[key];if(actual!==expected)return false;}return true;}
 export function visible(col,v){
@@ -40,8 +61,8 @@ export function visible(col,v){
  if(columns.indexOf(col)>=columns.indexOf('DB')&&columns.indexOf(col)<=columns.indexOf('DN'))return false;
  if(col==='CY')return false;
  if(col==='E')return true;
- if(guardianColumns.includes(col)) {if(!isMinor(v))return false;if(['BQ','BR','BS','BT','BU','BV'].includes(col)&&v['form_only.guardian_address_reuse']==='Yes')return false;if(col==='BL')return v.BK==='Other';return true;}
- if(emergencyColumns.includes(col)&&isMinor(v)&&v['form_only.emergency_reuse']==='Yes')return false;
+ if(guardianColumns.includes(col)) {if(!needsGuardian(v))return false;if(['BQ','BR','BS','BT','BU','BV'].includes(col)&&v['form_only.guardian_address_reuse']==='Yes')return false;if(col==='BL')return v.BK==='Other';return true;}
+ if(emergencyColumns.includes(col)&&needsGuardian(v)&&v['form_only.emergency_reuse']==='Yes')return false;
  if(['DW','DX','DY','DZ','EA','EB'].includes(col)&&v['form_only.emergency_address_reuse']==='Yes')return false;
  if(col==='DS')return v.DR==='Other';
  if(col==='BD')return v['form_only.previous_jamboree']==='Yes';
@@ -110,16 +131,16 @@ export const required=(col,v)=>{
 const allFormOnly=['form_only.regular_medication','form_only.mobility_needs_screen','form_only.disability_screen','form_only.language_french','form_only.language_spanish','form_only.language_arabic','form_only.emergency_reuse','form_only.guardian_address_reuse'];
 export function normalize(raw){const v={...raw};
  if(!v.CE && v.N)v.CE=v.N;if(!v.CF && v.O)v.CF=v.O;
- if(v['form_only.guardian_address_reuse']==='Yes'&&isMinor(v)){for(const [to,from] of Object.entries({BQ:'T',BR:'U',BS:'V',BT:'W',BU:'X',BV:'Y'}))v[to]=v[from]||'';}
- if(isMinor(v)&&v['form_only.emergency_reuse']==='Yes'){const map={DP:'BI',DQ:'BJ',DT:'BM',DU:'BN',DV:'BO',DW:'BQ',DX:'BR',DY:'BS',DZ:'BT',EA:'BU',EB:'BV'};for(const [to,from] of Object.entries(map))v[to]=v[from]||'';v.DR='Parent';delete v.DS;}
- if(v['form_only.emergency_address_reuse']==='Yes'){for(const [to,from] of Object.entries({DW:'T',DX:'U',DY:'V',DZ:'W',EA:'X',EB:'Y'}))v[to]=v[from]||'';}v.B='Yes';v.C='South Africa';v.D='Scouts South Africa';v.AB='No';v.BH='';
+ if(v['form_only.guardian_address_reuse']==='Yes'&&needsGuardian(v)){for(const [to,from] of Object.entries({BQ:'T',BR:'U',BS:'V',BT:'W',BU:'X',BV:'Y'}))v[to]=v[from]||'';}
+ if(needsGuardian(v)&&v['form_only.emergency_reuse']==='Yes'){const map={DP:'BI',DQ:'BJ',DT:'BM',DU:'BN',DV:'BO',DW:'BQ',DX:'BR',DY:'BS',DZ:'BT',EA:'BU',EB:'BV'};for(const [to,from] of Object.entries(map))v[to]=v[from]||'';v.DR='Parent';delete v.DS;}
+ if(v['form_only.emergency_address_reuse']==='Yes'){for(const [to,from] of Object.entries({DW:'T',DX:'U',DY:'V',DZ:'W',EA:'X',EB:'Y'}))v[to]=v[from]||'';}v.C='South Africa';v.D='Scouts South Africa';v.AB='No';v.BH='';
  for(const [c,x] of Object.entries(v)){if(c.startsWith('form_only.'))continue;if(!visible(c,v) && !(c==='B'||c==='C'||c==='D'||c==='AB'||(v['form_only.guardian_address_reuse']==='Yes'&&['BQ','BR','BS','BT','BU','BV'].includes(c))||(v['form_only.emergency_reuse']==='Yes'&&emergencyColumns.includes(c))||(v['form_only.emergency_address_reuse']==='Yes'&&['DW','DX','DY','DZ','EA','EB'].includes(c))))delete v[c];}
  for(const c of ['AF','BP'])if(v[c]==='itsonga')v[c]='itsonga';
  for(let start of [['AK','AL','AM','AN'],['AO','AP','AQ','AR'],['AS','AT','AU','AV']]) if(!visible(start[0],v))for(const c of start)v[c]=options(c)?.find(x=>x.toLowerCase().startsWith('not '))||'';
  if(v.ED==='No'){v.EE='No special diet';delete v.EF;}
  if(v.EG==='No'){for(let i=0;i<allergyColumns.length;i++) {if(i%2===0)v[allergyColumns[i]]='No';else delete v[allergyColumns[i]];}}
  if(v.EG==='Yes'){for(let i=1;i<allergyColumns.length;i+=2)if(v[allergyColumns[i-1]]!=='Yes')delete v[allergyColumns[i]];}
- if(!isMinor(v))for(const c of guardianColumns)delete v[c];
+ if(!needsGuardian(v))for(const c of guardianColumns)delete v[c];
  if(v['form_only.previous_jamboree']==='No')delete v.BD;
  if(v['form_only.nationality_changed']==='No')delete v.CG;
  if(v['form_only.additional_nationalities']==='No')delete v.CH;
@@ -135,23 +156,29 @@ export function validateSection(v,index){const section=publicSections[index];if(
  if(section.section.startsWith('06.') && !yesno.includes(v['form_only.previous_jamboree']))errors.push('Previous Jamboree experience is required');
  if(section.section.startsWith('09.') && v.CL==='I am not a student' && !yesno.includes(v['form_only.has_employer']))errors.push('Employment screening is required');
  if(section.section.startsWith('05.') && v.AF==='Other' && !String(v['form_only.native_language_other']||'').trim())errors.push('Please specify your native language');
- if(section.section.startsWith('07.') && isMinor(v) && v.BP==='Other' && !String(v['form_only.guardian_language_other']||'').trim())errors.push('Please specify guardian language');
+ if(section.section.startsWith('07.') && needsGuardian(v) && v.BP==='Other' && !String(v['form_only.guardian_language_other']||'').trim())errors.push('Please specify guardian language');
  if(section.section.startsWith('09.'))for(const key of ['form_only.nationality_changed','form_only.additional_nationalities'])if(!yesno.includes(v[key]))errors.push('Nationality screening is required');
  if(section.section.startsWith('13.') && v.FT==='Yes' && !String(v['form_only.healthcare_beliefs_explanation']||'').trim())errors.push('Healthcare decision information is required');
  if(section.section.startsWith('13.'))for(const key of ['form_only.regular_medication'])if(!yesno.includes(v[key]))errors.push('Medication screening is required');
  if(section.section.startsWith('14.'))for(const key of ['form_only.mobility_needs_screen','form_only.disability_screen'])if(!yesno.includes(v[key]))errors.push('Accessibility screening is required');
  if(section.section.startsWith('05.'))for(const key of ['form_only.language_french','form_only.language_spanish','form_only.language_arabic'])if(!yesno.includes(v[key]))errors.push('Language selection is required');
  if(section.section.startsWith('12.')&&v.EG==='Yes')for(let i=0;i<allergyColumns.length;i+=2)if(v[allergyColumns[i]]==='Yes'&&!v[allergyColumns[i+1]])errors.push(`Allergy severity required for ${fieldMap[allergyColumns[i]].field}`);
- if(section.section.startsWith('07.') && isMinor(v) && v['form_only.guardian_authority']!==true)errors.push('Guardian authority and consent confirmation is required');
- if(section.section.startsWith('07.') && isMinor(v) && !yesno.includes(v['form_only.guardian_address_reuse']))errors.push('Confirm whether guardian has the same address');
- if(section.section.startsWith('11.') && isMinor(v) && !yesno.includes(v['form_only.emergency_reuse']))errors.push('Select whether to reuse guardian emergency contact');
- if(section.section.startsWith('11.') && (!isMinor(v)||v['form_only.emergency_reuse']==='No') && !yesno.includes(v['form_only.emergency_address_reuse']))errors.push('Confirm whether the emergency contact shares the participant address');
+ if(section.section.startsWith('07.') && needsGuardian(v) && v['form_only.guardian_authority']!==true)errors.push('Guardian authority and consent confirmation is required');
+ if(section.section.startsWith('07.') && needsGuardian(v) && !yesno.includes(v['form_only.guardian_address_reuse']))errors.push('Confirm whether guardian has the same address');
+ if(section.section.startsWith('11.') && needsGuardian(v) && !yesno.includes(v['form_only.emergency_reuse']))errors.push('Select whether to reuse guardian emergency contact');
+ if(section.section.startsWith('11.') && (!needsGuardian(v)||v['form_only.emergency_reuse']==='No') && !yesno.includes(v['form_only.emergency_address_reuse']))errors.push('Confirm whether the emergency contact shares the participant address');
  if(section.section.startsWith('12.') && v.EG==='Yes' && !allergyColumns.filter((c,i)=>i%2===0).some(c=>v[c]==='Yes'))errors.push('Select at least one listed allergy or review the allergy screening answer');
  return [...new Set(errors)];
 }
 export function validateAll(v){let errors=[];for(let i=0;i<publicSections.length;i++)errors.push(...validateSection(v,i).map(e=>`${publicSections[i].section}: ${e}`)); if(!['Self','Parent / Legal Guardian','Authorised Representative'].includes(v['form_only.completed_by']))errors.push('Person completing registration must be identified');
  for(const col of ['AA','BO','DV'])if(visible(col,v)&&required(col,v)&&String(v[col]||'').replace(/\D/g,'').length<9)errors.push(`${col}: enter a complete phone number including country code`);
- for(const col of ['Z','BN','DU'])if(visible(col,v)&&required(col,v)&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v[col]||'')))errors.push(`${col}: enter a valid email address`);
- if(v['form_only.consent']!==true)errors.push('Registration consent required');return errors;}
+ for(const col of ['Z','BN','DU'])if(visible(col,v)&&required(col,v)&&!validEmail(v[col]))errors.push(`${col}: enter a valid email address`);
+ if(!validCalendarDate(v.M)||v.M>'2027-07-30'||v.M<'1900-01-01')errors.push('Enter a valid participant date of birth');
+ if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')errors.push('Youth registration must be completed by a parent or legal guardian');
+ if(v['form_only.consent']!==true)errors.push('Registration consent required');
+ if(v['form_only.health_consent']!==true)errors.push('Explicit consent for medical and accessibility information is required');
+ if(v['form_only.privacy_notice_version']!=='2026-12-v1')errors.push('Privacy notice acknowledgment version missing');
+ if(v.B!=='Yes')errors.push('Polish organisers GDPR agreement must be explicitly accepted; it cannot be preselected');
+ return errors;}
 export const publicSchema=publicSections.map(s=>({...s,questions:s.questions.filter(q=>!headingColumns.has(q.excel_column)).map(q=>({column:q.excel_column,label:clientOverrides[q.excel_column]||q.display_question||q.question,options:options(q.excel_column),type:fieldMap[q.excel_column]?.type||'',required:!!q.required}))}));
 export function assertSchema(){if(columns.length!==197||new Set(columns).size!==197)throw Error('197-column mapping integrity failed');}
