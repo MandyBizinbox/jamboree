@@ -18,7 +18,7 @@ const child=spawn(process.execPath,['server.mjs'],{
  CMT_ADMIN_EMAIL:'security-test@example.test',CMT_ADMIN_PASSWORD:'SecurityTestPassword2026!',
  REGISTRATION_OPEN_AT:'2020-01-01T00:00:00+02:00',
  REGISTRATION_CLOSE_AT:'2099-12-10T00:00:00+02:00',
- TURNSTILE_SITE_KEY:'',TURNSTILE_SECRET_KEY:''},
+ PRIVACY_NOTICE_APPROVED:'yes',POLAND_GDPR_AGREEMENT_APPROVED:'yes',POLAND_GDPR_AGREEMENT_URL:'https://example.test/agreement',TURNSTILE_SITE_KEY:'',TURNSTILE_SECRET_KEY:''},
  stdio:'ignore'
 });
 async function api(route,payload){
