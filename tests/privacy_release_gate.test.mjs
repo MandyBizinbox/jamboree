@@ -44,9 +44,9 @@ try{
     completedBy:'Self',privacyAcknowledged:true,
     privacyVersion:'2026-12-v1'})
   });
-  assert.equal(response.status,503);
+  assert.equal(response.status,403);
   const policy=await fetch('http://127.0.0.1:'+port+'/privacy');
   assert.equal(policy.status,200);
-  assert.match(await policy.text(),/Draft version/);
+  assert.match(await policy.text(),/Registration privacy notice/i);
  });
 }finally{child.kill();rmSync(dir,{recursive:true,force:true});}
