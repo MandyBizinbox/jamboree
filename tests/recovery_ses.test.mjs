@@ -48,11 +48,11 @@ test('new recovery screen emails private link without showing reference and code
  const initial=screen.slice(0,screen.indexOf("$('#email-recovery').onclick"));
  assert.match(initial,/Email your registration link/);
  assert.match(initial,/Email My Resume Link/);
- assert.doesNotMatch(initial,/\\$\\{esc\\(reference\\)\\}|\\$\\{esc\\(resumeCode\\)\\}/);
+ assert.doesNotMatch(initial,/\$\{esc\(reference\)\}|\$\{esc\(resumeCode\)\}/);
  assert.match(screen,/recovery-fallback/);
  assert.match(app,/const emailedResume=/);
- assert.match(app,/history\\.replaceState/);
- assert.match(app,/exec\\(emailedResume\\)/);
+ assert.match(app,/history\.replaceState/);
+ assert.match(app,/exec\(emailedResume\)/);
 });
 test('recovery code email route requires draft credentials, address confirmation and rate limiting',()=>{
  assert.match(server,/\/api\/drafts\/recovery-email/);
