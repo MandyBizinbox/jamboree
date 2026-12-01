@@ -1,18 +1,23 @@
+# Reference for a loopback-proxied deployment. Scouts SA IT owns the actual TLS/nginx deployment.
+# Apply HTTPS redirects and HSTS on the TLS virtual host, then run nginx -t before reload.
 # Replace DOMAIN_PLACEHOLDER with the real staging host. Enable TLS via Certbot.
-limit_req_zone $binary_remote_addr zone=wsj_public_api:10m rate=60r/m;
+limit_req_zone $binary_remote_addr zone=wsj_public_api:10m rate=240r/m;
 server {
     listen 80;
     server_name DOMAIN_PLACEHOLDER;
-    client_max_body_size 1m;
+    client_max_body_size 180k;
+    limit_req_status 429;
     location /api/ {
-        limit_req zone=wsj_public_api burst=25 nodelay;
+        limit_req zone=wsj_public_api burst=80 nodelay;
+        proxy_request_buffering off;
+        proxy_buffering off;
         proxy_pass http://127.0.0.1:3017;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 60s;
+        proxy_read_timeout 120s;
     }
     location / {
         proxy_pass http://127.0.0.1:3017;
