@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {validateSmtpSettings,validRecoveryEmail,recoveryMessage} from '../smtp.mjs';
+import {validateSesSettings,safeSesSettings,validRecoveryEmail,recoveryMessage} from '../ses.mjs';
 
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
@@ -15,13 +15,16 @@ test('registration entry fields clearly identify the participant',()=>{
  for(const label of ['Participant First Name','Participant Surname','Participant South African ID Number','Participant Date of Birth'])
   assert.ok(app.includes(label),label);
 });
-test('SMTP configuration validates TLS-enabled public host and sender',()=>{
- const good=validateSmtpSettings({host:'smtp.example.org',port:587,username:'registrations',password:'example-password',fromEmail:'registration@example.org',fromName:'WSJ Contingent'});
- assert.equal(good.port,587);
- assert.throws(()=>validateSmtpSettings({...good,host:'localhost'}));
- assert.throws(()=>validateSmtpSettings({...good,host:'127.0.0.1'}));
- assert.throws(()=>validateSmtpSettings({...good,port:25}));
- assert.throws(()=>validateSmtpSettings({...good,fromName:'bad\r\nFrom: hacker'}));
+test('Amazon SES settings validate Region and IAM credentials, and redact sensitive fields',()=>{
+ const valid=validateSesSettings({region:'af-south-1',accessKeyId:'AKIA1234567890123456',secretAccessKey:'synthetic-iam-secret-123456789012345678901',fromEmail:'registration@example.org',fromName:'WSJ Contingent'});
+ assert.equal(valid.region,'af-south-1');
+ assert.throws(()=>validateSesSettings({...valid,region:'http://localhost'}));
+ assert.throws(()=>validateSesSettings({...valid,accessKeyId:'SES SMTP user'}));
+ assert.throws(()=>validateSesSettings({...valid,secretAccessKey:'short'}));
+ assert.throws(()=>validateSesSettings({...valid,fromName:'bad\r\nFrom: hacker'}));
+ const safe=safeSesSettings(valid);assert.equal(safe.configured,true);
+ assert.equal(JSON.stringify(safe).includes(valid.accessKeyId),false);
+ assert.equal(JSON.stringify(safe).includes(valid.secretAccessKey),false);
 });
 test('recovery email is strictly validated and contains only reference and private recovery code',()=>{
  assert.equal(validRecoveryEmail('parent@example.org'),true);
@@ -37,11 +40,12 @@ test('recovery code email route requires draft credentials, address confirmation
  assert.match(server,/address!==String\(data\.confirmEmail/);
  assert.match(server,/actionLimited\(req,'recovery_email'/);
  assert.match(server,/seal\(\{email:address\}\)/);
+ assert.match(server,/sendSesEmail\(settings,address/);
 });
-test('CMT SMTP management never returns the saved password or exposes settings to non-owners',()=>{
- assert.match(server,/\/api\/admin\/smtp/);
+test('CMT Amazon SES management requires owner and does not return keys',()=>{
+ assert.match(server,/\/api\/admin\/ses/);
  assert.match(server,/adminRole\(req,\['owner'\]\)/);
- assert.match(server,/passwordConfigured:!!settings\.password/);
- assert.match(app,/SMTP & Recovery Email Settings/);
- assert.match(app,/Send SMTP Test/);
+ assert.match(server,/safeSesSettings\(settings\)/);
+ assert.match(app,/Amazon SES & Recovery Email Settings/);
+ assert.match(app,/Send SES Test Email/);
 });
