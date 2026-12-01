@@ -21,10 +21,10 @@ test('JAM-08: invalid dates cannot bypass role-based guardian requirements',()=>
  const incorrectDate={A:'Youth Participants',M:'not-a-date',BK:'Mother'};
  assert.equal(visible('BI',incorrectDate),true);
 });
-test('JAM-09: normalizing never silently consents to Polish agreement',()=>{
+test('JAM-09: normalizing never silently consents to international Jamboree sharing',()=>{
  const v=normalize({A:'Youth Participants',M:'2014-01-01'});
  assert.notEqual(v.B,'Yes');
  const issues=validateAll(v);
- assert.ok(issues.some(t=>t.includes('GDPR agreement')));
+ assert.ok(issues.some(t=>t.includes('Jamboree data sharing consent')));
  assert.ok(issues.some(t=>t.includes('medical')));
 });
