@@ -177,6 +177,7 @@ export function validateAll(v){let errors=[];for(let i=0;i<publicSections.length
  if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')errors.push('Youth registration must be completed by a parent or legal guardian');
  if(v['form_only.consent']!==true)errors.push('Registration consent required');
  if(v['form_only.health_consent']!==true)errors.push('Explicit consent for medical and accessibility information is required');
+ if(typeof v['form_only.consent_name']!=='string'||v['form_only.consent_name'].trim().length<3||v['form_only.consent_name'].length>150)errors.push('Name of person providing consent is required');
  if(v['form_only.privacy_notice_version']!=='2026-12-v1')errors.push('Privacy notice acknowledgment version missing');
  if(v.B!=='Yes')errors.push('Polish organisers GDPR agreement must be explicitly accepted; it cannot be preselected');
  return errors;}
