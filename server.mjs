@@ -332,7 +332,7 @@ async function main(req,res){try{
  if(req.method==='POST'&&req.url==='/api/admin/patrols'){if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);if(!roles.includes(dat.role)||!Array.isArray(dat.names)||dat.names.length>100||!dat.names.every(x=>typeof x==='string'&&x.trim().length>0&&x.length<100))return deny(res,422,'Invalid role or patrol list');const p=activePatrols();p[dat.role]=[...new Set(dat.names.map(x=>x.trim()))];savePatrols(p);log(null,'patrols_updated',dat.role,adminSession(req)?.email||'');return send(res,200,{patrols:p});}
  if(req.method==='GET'&&req.url==='/api/admin/list'){
   const rows=db.prepare('SELECT id,reference,status,encrypted_data,created_at,updated_at,submitted_at FROM registrations ORDER BY id DESC').all();
-  return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),role:v.A,created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
+  return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),jamboreeNumber:v['form_only.jamboree_number']||'',role:v.A,created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
  }
  if(req.method==='POST'&&req.url==='/api/admin/record'){
   const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
