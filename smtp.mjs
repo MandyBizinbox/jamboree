@@ -45,7 +45,7 @@ export async function verifySmtp(settings){
  const client=transporter(settings);
  try{return await client.verify();}finally{client.close();}
 }
-export function recoveryMessage(reference,code,expires){
+export function recoveryMessage(reference,code,expires,baseUrl='https://wsj.theforgeza.co.za/register'){
  return [
   'Your Scouts South Africa World Scout Jamboree registration draft was created.',
   '',
@@ -53,7 +53,7 @@ export function recoveryMessage(reference,code,expires){
   'Private recovery code: '+code,
   'Recovery code expires: '+expires,
   '',
-  'Resume your draft at https://wsj.theforgeza.co.za/register',
+  'Resume your draft at '+baseUrl,
   '',
   'Keep this code private. Whoever has this code and your reference can access your draft.',
   'If you did not request this email, do not share the code. Contact the contingent team.',
