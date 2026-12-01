@@ -28,3 +28,10 @@ test('conditional Yes No branches still respect source values',()=>{
  assert.equal(visible('EF',{ED:'No'}),false);
  assert.equal(visible('EF',{ED:'Yes',EE:'Other'}),true);
 });
+
+test('invalid nationality gives a helpful field name rather than an Excel column code',()=>{
+ const values={...identity,R:'South African'};
+ const issues=validateSection(values,0);
+ assert.ok(issues.some(msg=>msg.includes('Nationality: Please select a valid country')));
+ assert.equal(issues.some(msg=>msg.includes('R: invalid selection')),false);
+});
