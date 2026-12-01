@@ -216,9 +216,9 @@ async function renderReview(){
  clearMsg();
  let problems=[];
  if(!formPreview){try{const j=await api('/api/drafts/check',{reference,code:resumeCode,values});problems=j.issues||[];}catch(e){msg(e.message,true);return;}}
- const consentErrors=['Registration consent required','Explicit consent for medical and accessibility information is required','Polish organisers GDPR agreement must be explicitly accepted','Privacy notice acknowledgment version missing','Name of person providing consent is required'];
+ const consentErrors=['Registration consent required','Explicit consent for medical and accessibility information is required','Jamboree data sharing consent is required','Privacy notice acknowledgment version missing','Name of person providing consent is required'];
  const fieldProblems=problems.filter(x=>!consentErrors.some(c=>x.includes(c)));
- const legalLink=formPreview?'Organiser agreement is not configured; no consent is being collected during preview.':schema.gdprAgreementUrl?'<a href="'+esc(schema.gdprAgreementUrl)+'" target="_blank" rel="noopener noreferrer">Read the Polish organisers’ GDPR agreement</a>':'Polish organisers’ GDPR agreement awaiting CMT approval';
+ const sharingHelp='Registration details needed to organize the Jamboree may be shared with the Polish organizers and authorized WOSM members, as explained in the privacy notice.';
  app.innerHTML=`<div class="card">${formPreview?'<p class="help">FORM PREVIEW: nothing will be submitted or saved. Review the questions and return to any section.</p>':''}<small>FINAL REVIEW</small><h2>Review Your Registration</h2><p class="intro">Confirm the information for the participant before submitting it to CMT.</p>${nav()}
  <div class="review-row"><span>Participant</span><strong>${esc(values.F)} ${esc(values.G)}</strong></div>
  <div class="review-row"><span>Role</span><strong>${esc(values.A)}</strong></div>
@@ -230,17 +230,17 @@ async function renderReview(){
  <div class="field"><label for="consent-name">Full name of parent, guardian or adult providing consent</label><input id="consent-name" autocomplete="name" value="${esc(values['form_only.consent_name']||'')}"></div>
  <label class="consent"><input type="checkbox" id="consent" ${values['form_only.consent']?'checked':''}> I have read the registration privacy notice, confirm the information is accurate, and authorize its use for registration and contingent management.</label>
  <label class="consent"><input type="checkbox" id="health-consent" ${values['form_only.health_consent']?'checked':''}> I explicitly agree to the processing and necessary sharing of health, medical, allergy and accessibility details for the participant's safety and Jamboree participation.</label>
- <p>${legalLink}</p>
- <label class="consent"><input type="checkbox" id="gdpr-consent" ${values.B==='Yes'?'checked':''} ${schema.gdprAgreementUrl?'':'disabled'}> I have read and agree to the Polish organisers' separate GDPR agreement (not preselected).</label>
+ <p class="note">${sharingHelp}</p>
+ <label class="consent"><input type="checkbox" id="gdpr-consent" ${values.B==='Yes'?'checked':''}> I have read the registration privacy notice and explicitly agree to necessary registration information being shared with the Polish Jamboree organizers and authorized WOSM members. This choice is not preselected.</label>
  ${challengeMarkup()}
- <div class="actions"><button id="edit">Back to Form</button><button class="primary" id="submit" ${formPreview||fieldProblems.length||!schema.registrationPrivacyReady?'disabled':''}>${formPreview?'Submission Disabled in Preview':'Submit for CMT Review'}</button></div></div>`;
+ <div class="actions"><button id="edit">Back to Form</button><button class="primary" id="submit" ${formPreview||fieldProblems.length?'disabled':''}>${formPreview?'Submission Disabled in Preview':'Submit for CMT Review'}</button></div></div>`;
  mountChallenge();document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(Number(b.dataset.go)));$('#edit').onclick=()=>renderSection();
  $('#submit').onclick=async()=>{
   if(busy)return;busy=true;
   try{
    const name=$('#consent-name').value.trim();
    if(name.length<3||name.length>150)throw Error('Enter the full name of the person giving consent.');
-   if(!$('#consent').checked||!$('#health-consent').checked||!$('#gdpr-consent').checked)throw Error('All three consent decisions must be reviewed and explicitly accepted before submission.');
+   if(!$('#consent').checked||!$('#health-consent').checked||!$('#gdpr-consent').checked)throw Error('Please review and explicitly accept all three consent decisions to submit.');
    values['form_only.consent_name']=name;
    values['form_only.consent']=$('#consent').checked;
    values['form_only.health_consent']=$('#health-consent').checked;
