@@ -18,7 +18,7 @@ function patrols(){return JSON.parse(fs.readFileSync(path.join(root,'config','pa
 function savePatrols(p){fs.writeFileSync(path.join(DATA_DIR,'patrols.json'),JSON.stringify(p,null,2));}
 function activePatrols(){const f=path.join(DATA_DIR,'patrols.json');return fs.existsSync(f)?JSON.parse(fs.readFileSync(f,'utf8')):patrols();}
 function activeTroops(){try{const stored=db.prepare("SELECT setting_value FROM portal_settings WHERE setting_key='troop_names'").get()?.setting_value;return stored?JSON.parse(stored):JSON.parse(fs.readFileSync(path.join(root,'config','troops.json'),'utf8'));}catch{return [];}}
-db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS registrations(id INTEGER PRIMARY KEY,reference TEXT UNIQUE NOT NULL, resume_hash TEXT NOT NULL, resume_expires TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Draft', encrypted_data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, submitted_at TEXT);CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, registration_id INTEGER, action TEXT NOT NULL, timestamp TEXT NOT NULL, note TEXT);CREATE TABLE IF NOT EXISTS export_runs(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,record_count INTEGER NOT NULL,mode TEXT NOT NULL,note TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_sessions(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,token_hash TEXT UNIQUE NOT NULL,expires_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS field_overrides(column_id TEXT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE IF NOT EXISTS participant_identity(identity_hash TEXT PRIMARY KEY, registration_id INTEGER NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS expected_participants(identity_hash TEXT PRIMARY KEY, encrypted_entry TEXT NOT NULL, imported_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS portal_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS consent_records(id INTEGER PRIMARY KEY,registration_id INTEGER NOT NULL,created_at TEXT NOT NULL,encrypted_details TEXT NOT NULL); CREATE TABLE IF NOT EXISTS registration_numbers(number_hash TEXT PRIMARY KEY,registration_id INTEGER UNIQUE NOT NULL); `);
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS registrations(id INTEGER PRIMARY KEY,reference TEXT UNIQUE NOT NULL, resume_hash TEXT NOT NULL, resume_expires TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Draft', encrypted_data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, submitted_at TEXT);CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, registration_id INTEGER, action TEXT NOT NULL, timestamp TEXT NOT NULL, note TEXT);CREATE TABLE IF NOT EXISTS export_runs(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,record_count INTEGER NOT NULL,mode TEXT NOT NULL,note TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_sessions(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,token_hash TEXT UNIQUE NOT NULL,expires_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS field_overrides(column_id TEXT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE IF NOT EXISTS participant_identity(identity_hash TEXT PRIMARY KEY, registration_id INTEGER NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS expected_participants(identity_hash TEXT PRIMARY KEY, encrypted_entry TEXT NOT NULL, imported_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS portal_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS consent_records(id INTEGER PRIMARY KEY,registration_id INTEGER NOT NULL,created_at TEXT NOT NULL,encrypted_details TEXT NOT NULL); CREATE TABLE IF NOT EXISTS registration_numbers(number_hash TEXT PRIMARY KEY,registration_id INTEGER UNIQUE NOT NULL); CREATE TABLE IF NOT EXISTS deletion_audit(id INTEGER PRIMARY KEY,deleted_at TEXT NOT NULL,actor TEXT NOT NULL,record_count INTEGER NOT NULL,reason TEXT NOT NULL); `);
 if(!db.prepare('PRAGMA table_info(audit)').all().some(column=>column.name==='actor_email'))db.exec('ALTER TABLE audit ADD COLUMN actor_email TEXT');
 const secret=process.env.APP_ENCRYPTION_KEY||'';if(!/^[0-9a-fA-F]{64}$/.test(secret))throw Error('APP_ENCRYPTION_KEY must be 64 hexadecimal characters (32 bytes)');
 const key=Buffer.from(secret,'hex');
@@ -236,6 +236,55 @@ async function main(req,res){try{
  if(req.method==='GET'&&req.url==='/api/admin/me')return send(res,200,{user:adminSession(req)});
  if(req.method==='GET'&&req.url==='/api/admin/users'){if(!adminRole(req,['owner']))return deny(res);return send(res,200,{users:db.prepare('SELECT id,email,role,active,created_at FROM cmt_users ORDER BY id').all()});}
  if(req.method==='POST'&&req.url==='/api/admin/users'){if(!adminRole(req,['owner']))return deny(res);const d=await body(req);const email=String(d.email||'').trim().toLowerCase();if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||!['owner','reviewer','medical','exporter'].includes(d.role)||String(d.password||'').length<14)return deny(res,422,'Valid email, role and password of 14+ characters required');try{db.prepare('INSERT INTO cmt_users(email,password_hash,role,created_at) VALUES (?,?,?,?)').run(email,passwordHash(d.password),d.role,stamp());log(null,'cmt_user_created',email,adminSession(req)?.email||'');return send(res,201,{created:true});}catch{return deny(res,409,'Email already exists');}}
+ if(req.method==='POST'&&req.url==='/api/admin/users/manage'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const input=await body(req),target=Number(input.id);
+  if(!Number.isSafeInteger(target)||target<1)return deny(res,422,'Valid CMT user ID required');
+  const user=db.prepare('SELECT id,email,role,active FROM cmt_users WHERE id=?').get(target);
+  if(!user)return deny(res,404,'CMT user not found');
+  const session=adminSession(req);
+  const role=input.role===undefined?user.role:input.role;
+  const active=input.active===undefined?Boolean(user.active):input.active;
+  if(!['owner','reviewer','medical','exporter'].includes(role)||typeof active!=='boolean')return deny(res,422,'Invalid account role or status');
+  if(user.id===session.id&&(role!=='owner'||!active))return deny(res,422,'You cannot remove your own owner access');
+  const activeOwners=db.prepare("SELECT count(*) AS n FROM cmt_users WHERE role='owner' AND active=1").get().n;
+  if(user.role==='owner'&&user.active&&(!active||role!=='owner')&&activeOwners<=1)return deny(res,422,'The last active owner cannot be removed');
+  if(input.password!==undefined&&(typeof input.password!=='string'||input.password.length<14||input.password.length>256))return deny(res,422,'New password must be 14 to 256 characters');
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   if(input.password)db.prepare('UPDATE cmt_users SET password_hash=?,role=?,active=? WHERE id=?').run(passwordHash(input.password),role,active?1:0,user.id);
+   else db.prepare('UPDATE cmt_users SET role=?,active=? WHERE id=?').run(role,active?1:0,user.id);
+   db.prepare('DELETE FROM cmt_sessions WHERE user_id=?').run(user.id);
+   db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
+  log(null,'cmt_user_updated',user.email+':role='+role+':active='+active,session.email);
+  return send(res,200,{updated:true});
+ }
+ if(req.method==='POST'&&req.url==='/api/admin/registrations/delete'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const input=await body(req);
+  const refs=input.references;
+  if(!Array.isArray(refs)||refs.length<1||refs.length>200||!refs.every(r=>typeof r==='string'&&/^WSJ-[A-F0-9]{14}$/.test(r))||new Set(refs).size!==refs.length)return deny(res,422,'Select 1 to 200 unique registration references.');
+  if(input.confirm!=='DELETE '+refs.length+' REGISTRATIONS'||input.reason!=='test-data-cleanup')return deny(res,422,'Explicit deletion confirmation and reason required.');
+  const placeholders=refs.map(()=>'?').join(',');
+  const rows=db.prepare('SELECT id,reference,status FROM registrations WHERE reference IN ('+placeholders+')').all(...refs);
+  if(rows.length!==refs.length)return deny(res,409,'Some selected registration references no longer exist. Refresh the list.');
+  const admin=adminSession(req);
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const row of rows){
+    db.prepare('DELETE FROM registration_numbers WHERE registration_id=?').run(row.id);
+    db.prepare('DELETE FROM participant_identity WHERE registration_id=?').run(row.id);
+    db.prepare('DELETE FROM consent_records WHERE registration_id=?').run(row.id);
+    db.prepare('DELETE FROM audit WHERE registration_id=?').run(row.id);
+    db.prepare('DELETE FROM registrations WHERE id=?').run(row.id);
+   }
+   db.prepare('INSERT INTO deletion_audit(deleted_at,actor,record_count,reason) VALUES (?,?,?,?)').run(stamp(),admin.email,rows.length,'owner-confirmed-test-data-cleanup');
+   db.exec('COMMIT');
+  }catch(err){db.exec('ROLLBACK');throw err;}
+  log(null,'registrations_deleted',String(rows.length),admin.email);
+  return send(res,200,{deleted:rows.length,warning:'Deleted records and consent evidence cannot be recovered except from a protected backup.'});
+ }
  if(req.method==='GET'&&req.url==='/api/admin/troops')return send(res,200,{troops:activeTroops()});
  if(req.method==='POST'&&req.url==='/api/admin/troops'){
   if(!adminRole(req,['owner','reviewer']))return deny(res);
