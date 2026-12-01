@@ -1,6 +1,6 @@
 import nodemailer from 'nodemailer';
 
-const EMAIL=/^[^\s@<>\r\n]{1,64}@[^\s@<>\r\n]{1,190}$/;
+const EMAIL=/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 export function validRecoveryEmail(value){
  return typeof value==='string'&&value.length<=254&&EMAIL.test(value)&&!/[\r\n]/.test(value);
 }
