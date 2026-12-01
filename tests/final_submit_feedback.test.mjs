@@ -10,7 +10,7 @@ const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
 test('final sharing-consent checkbox is enabled and never preselected by default',()=>{
  assert.match(app,/id="gdpr-consent"/);
  assert.doesNotMatch(app,/id="gdpr-consent"[^\n]*disabled/);
- assert.match(app,/sharing with the Polish Jamboree organizers and authorized WOSM members/);
+ assert.match(app,/being shared with the Polish Jamboree organizers and authorized WOSM members/);
  assert.match(app,/values\.B=\$\('#gdpr-consent'\)\.checked\?'Yes':'No'/);
 });
 test('published privacy notice supports sharing consent without a fictitious agreement URL',()=>{
