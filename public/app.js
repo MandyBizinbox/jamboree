@@ -52,8 +52,9 @@ const dialDirectory=`South Africa:+27|United Kingdom:+44|United States/Canada:+1
 function phoneUI(c,value){
  const num=String(value||'').replace(/[\s().-]/g,'');
  const dial=[...dialDirectory].sort((a,b)=>b.dial.length-a.dial.length).find(x=>num.startsWith(x.dial))?.dial||'+27';
+ const dialChoices=dialDirectory.filter((item,index,all)=>all.findIndex(other=>other.dial===item.dial)===index);
  const local=num.startsWith(dial)?num.slice(dial.length):num.replace(/^\+27/,'');
- return `<div class="phone-combo" style="display:flex;gap:.5rem;flex-wrap:wrap"><select aria-label="Country dial prefix" data-prefix="${c}" style="flex:1;min-width:12rem">${dialDirectory.map(x=>`<option value="${esc(x.dial)}" ${x.dial===dial?'selected':''}>${esc(x.name)} (${esc(x.dial)})</option>`).join('')}</select><input aria-label="Contact number" data-local="${c}" inputmode="tel" autocomplete="tel-national" value="${esc(local)}" style="flex:2;min-width:12rem" placeholder="Contact number"></div>`;
+ return `<div class="phone-combo" style="display:flex;gap:.5rem;flex-wrap:wrap"><select aria-label="Country dial prefix" data-prefix="${c}" style="flex:1;min-width:12rem">${dialChoices.map(x=>`<option value="${esc(x.dial)}" ${x.dial===dial?'selected':''}>${esc(x.name)} (${esc(x.dial)})</option>`).join('')}</select><input aria-label="Contact number" data-local="${c}" inputmode="tel" autocomplete="tel-national" value="${esc(local)}" style="flex:2;min-width:12rem" placeholder="Contact number"></div>`;
 }
 function confirmationUI(c){
  const key='form_only.confirm_email_'+c;
