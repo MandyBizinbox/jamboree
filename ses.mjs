@@ -61,5 +61,5 @@ export function recoveryMessage(reference,code,expires,baseUrl='https://wsj26.sc
   'If you did not request this email, contact the contingent team.',
   '',
   'This email contains no participant health or identity information.'
- ].join('\\n');
+ ].join('\n');
 }
