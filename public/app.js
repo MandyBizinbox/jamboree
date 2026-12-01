@@ -115,15 +115,15 @@ function field(q,compact=false){const c=q.column;if(!isVisible(c))return '';let 
  if(c==='BK')list=['Mother','Father','Stepmother','Stepfather','Grandparent','Legal Guardian','Other'];
  if(['AF','BP'].includes(c))list=['Afrikaans','English','isiNdebele','isiXhosa','isiZulu','Sepedi','Sesotho','Setswana','siSwati','Tshivenda','itsonga','South African Sign Language','Other'];
  const label=q.adminLabel||labels[c]||q.label;const val=values[c]??'';const required=isRequired(q);const isDate=['M','BZ','CA','FV','FX'].includes(c);
- let control;if(list){control=list.length>100?`<input list="choices-${c}" data-col="${c}" id="field-${c}" autocomplete="off" value="${esc(val)}" placeholder="Start typing to search"><datalist id="choices-${c}">${list.map(x=>`<option value="${esc(x)}"></option>`).join('')}</datalist>`:`<select data-col="${c}" id="field-${c}">${opts(list,val)}</select>`}
+ let control;if(c==='S')return '';else if(phoneColumns.has(c))control=phoneUI(c,val);else if(list&&list.includes('Yes')&&list.includes('No')&&list.every(opt=>['Yes','No','Unknown'].includes(opt)))control=`<fieldset class="screen"><div class="twochoice">${list.map(opt=>`<label><input data-col="${c}" type="radio" name="answer-${c}" value="${esc(opt)}" ${val===opt?'checked':''}> ${esc(opt)}</label>`).join('')}</div></fieldset>`;else if(list){control=list.length>100?`<input list="choices-${c}" data-col="${c}" id="field-${c}" autocomplete="off" value="${esc(val)}" placeholder="Start typing to search"><datalist id="choices-${c}">${list.map(x=>`<option value="${esc(x)}"></option>`).join('')}</datalist>`:`<select data-col="${c}" id="field-${c}">${opts(list,val)}</select>`}
  else if(['FQ','FR','GA','GG','GO','BD','CX','DA'].includes(c))control=`<textarea rows="3" data-col="${c}" id="field-${c}">${esc(val)}</textarea>`;
  else control=`<input data-col="${c}" id="field-${c}" type="${isDate?'date':['Z','BN','DU'].includes(c)?'email':'text'}" value="${esc(val)}" ${['AA','BO','DV'].includes(c)?'inputmode="tel"':''} autocomplete="off">`;
- return `<div class="field ${compact?'compact':''}"><label for="field-${c}">${esc(label)}${required?' <span class="req">Required</span>':''}</label>${control}${c==='H'?'<small>If your surname has not changed, enter your current surname.</small>':''}${c==='CA'?'<small>Check passport validity for your intended travel dates. A warning will not block saving.</small>':''}${c==='Z'?'<small><strong>Important:</strong> Check this email address carefully. Official information and instructions from the Polish Jamboree organisers may be sent here.</small>':''}${c==='CM'?'<small>This question concerns a family member who is a citizen of the EU, EEA or Switzerland. The separate employer/educational-institution questions must be answered according to the instructions applicable to the named person.</small>':''}</div>`;
+ return `<div class="field ${compact?'compact':''}"><label for="field-${c}">${esc(label)}${required?' <span class="req">Required</span>':''}</label>${control}${c==='H'?'<small>If your surname has not changed, enter your current surname.</small>':''}${c==='CA'?'<small>Check passport validity for your intended travel dates. A warning will not block saving.</small>':''}${c==='Z'?'<small><strong>Important:</strong> Check this email address carefully. Official information and instructions from the Polish Jamboree organisers may be sent here.</small>':''}${c==='CM'?'<small>This question concerns a family member who is a citizen of the EU, EEA or Switzerland. The separate employer/educational-institution questions must be answered according to the instructions applicable to the named person.</small>':''}</div>${emailColumns.has(c)?confirmationUI(c):''}`;
 }
 function countryList(){return schema.countries||[];}
 function radio(key,question){return `<fieldset class="screen"><legend>${esc(question)} <span class="req">Required</span></legend><div class="twochoice">${yesNo.map(v=>`<label><input data-col="${key}" type="radio" name="${key}" value="${v}" ${values[key]===v?'checked':''}> ${v}</label>`).join('')}</div></fieldset>`;}
 function extraText(key,label,required=false){return `<div class="field"><label for="${key}">${esc(label)}${required?' <span class="req">Required</span>':''}</label><textarea id="${key}" data-col="${key}" rows="3">${esc(values[key]||'')}</textarea></div>`;}
-function parentSurnameFields(){return `<div class="fields">${['form_only.mother_current_surname','form_only.father_surname'].map((key,i)=>`<div class="field"><label for="${key}">${i===0?"Mother's Current Surname":"Father's Surname"} <span class="note">(optional)</span></label><input type="text" id="${key}" data-col="${key}" value="${esc(values[key]||'')}" autocomplete="off"></div>`).join('')}</div><p class="note">These additional surname details are kept with the registration for CMT review; they are not mapped to separate columns in Poland's 197-column template.</p>`;}
+function parentSurnameFields(){return `<div class="fields">${['form_only.mother_current_surname','form_only.father_surname'].map((key,i)=>`<div class="field"><label for="${key}">${i===0?"Mother's Current Surname":"Father's Surname"} <span class="req">Required</span></label><input type="text" id="${key}" data-col="${key}" value="${esc(values[key]||'')}" autocomplete="off" required></div>`).join('')}</div>`;}
 function fieldSet(qs,exclude=[]){return `<div class="fields">${qs.filter(q=>!exclude.includes(q.column)).map(q=>field(q,false)).join('')}</div>`;}
 function renderInputs(section){const sectionNo=section.section.slice(0,2), qs=section.questions;
  if(sectionNo==='05'){
@@ -157,7 +157,19 @@ function renderInputs(section){const sectionNo=section.section.slice(0,2), qs=se
  }
  return fieldSet(qs);
 }
-function attachInputs(){document.querySelectorAll('[data-col]').forEach(el=>{el.addEventListener(['TEXTAREA','INPUT'].includes(el.tagName)&&!['radio','checkbox'].includes(el.type)?'input':'change',()=>{if(el.type==='radio'&&!el.checked)return;const key=el.dataset.col;values[key]=el.type==='checkbox'?el.checked:el.value;if(el.tagName==='SELECT'||el.type==='radio'){
+function attachInputs(){
+ document.querySelectorAll('[data-prefix],[data-local]').forEach(el=>{
+  const c=el.dataset.prefix||el.dataset.local;
+  const sync=()=>{
+   const prefix=document.querySelector('[data-prefix="'+c+'"]')?.value||'+27';
+   const local=document.querySelector('[data-local="'+c+'"]')?.value||'';
+   const digits=local.replace(/\D/g,'').replace(/^0+(?=\d)/,'');
+   values[c]=digits?prefix+digits:'';
+  };
+  el.addEventListener('change',sync);
+  if(el.dataset.local)el.addEventListener('input',sync);
+ });
+ document.querySelectorAll('[data-col]').forEach(el=>{el.addEventListener(['TEXTAREA','INPUT'].includes(el.tagName)&&!['radio','checkbox'].includes(el.type)?'input':'change',()=>{if(el.type==='radio'&&!el.checked)return;const key=el.dataset.col;values[key]=el.type==='checkbox'?el.checked:el.value;if(el.tagName==='SELECT'||el.type==='radio'){
   const preserve=document.activeElement?.dataset.col, scroll=window.scrollY;renderSection(false);window.scrollTo({top:scroll,behavior:'instant'});if(preserve&&document.querySelector(`[data-col="${preserve}"]`))document.querySelector(`[data-col="${preserve}"]`).focus({preventScroll:true});
  }});});}
 function nav(){return `<nav class="steps" aria-label="Registration sections">${schema.sections.map((s,i)=>`<button type="button" class="${step===i?'active':''}" data-go="${i}" ${step===i?'aria-current="step"':''}>${String(i+1).padStart(2,'0')} · ${esc(headingNames[s.section.slice(0,2)]||s.section)}</button>`).join('')}</nav>`;}
