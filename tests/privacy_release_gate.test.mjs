@@ -34,9 +34,9 @@ async function ready(){
 }
 try{
  await ready();
- await test('production privacy notice cannot be approved by a flag alone',async()=>{
+ await test('published privacy notice is available, while real creation still needs Turnstile',async()=>{
   const schema=await (await fetch('http://127.0.0.1:'+port+'/api/schema')).json();
-  assert.equal(schema.registrationPrivacyReady,false);
+  assert.equal(schema.registrationPrivacyReady,true);
   const response=await fetch('http://127.0.0.1:'+port+'/api/drafts',{
    method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({role:'Adult Patrol Leaders',firstName:'Example',
