@@ -121,7 +121,7 @@ function ensureIdentity(registrationId,id){
  db.prepare('INSERT OR IGNORE INTO participant_identity(identity_hash,registration_id) VALUES (?,?)').run(digest,registrationId);return true;
 }
 for(const item of db.prepare('SELECT id,encrypted_data FROM registrations').all()){
- try{const id=unseal(item.encrypted_data).S;if(id&&normalizedId(id).length>=6&&!ensureIdentity(item.id,id))console.error('Existing duplicate identity needs CMT reconciliation:',item.id);}catch(e){console.error('Unable to index existing participant identity:',item.id,e.message);}
+ try{const data=unseal(item.encrypted_data);const id=data.S;if(id&&normalizedId(id).length>=6&&!ensureIdentity(item.id,id))console.error('Existing duplicate identity needs CMT reconciliation:',item.id);const jamboree=data['form_only.jamboree_number'];if(jamboree&&!ensureJamboreeNumber(item.id,jamboree))console.error('Existing duplicate Jamboree Number needs CMT reconciliation:',item.id);}catch(e){console.error('Unable to index existing participant identity:',item.id,e.message);}
 }
 function adminCookie(req){return (req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('wsj_admin='))?.slice(10)||'';}
 function adminSession(req){const token=adminCookie(req);if(!token||token.length!==64)return null;const row=db.prepare('SELECT u.id,u.email,u.role,s.expires_at FROM cmt_sessions s JOIN cmt_users u ON s.user_id=u.id WHERE s.token_hash=? AND u.active=1').get(hash(token));return row&&row.expires_at>stamp()?row:null;}
