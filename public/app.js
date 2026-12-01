@@ -1,11 +1,50 @@
 const $=(x)=>document.querySelector(x),app=$('#app'),notice=$('#notice');
 let schema,reference='',resumeCode='',values={},step=0, busy=false;
 let turnstileWidgetId=null;
-function resetChallenge(){if(window.turnstile&&turnstileWidgetId!==null)try{window.turnstile.reset(turnstileWidgetId)}catch{}}
-const formPreview = new URLSearchParams(location.search).get('preview')==='1';
-function mountChallenge(){if(formPreview)return;if(!schema?.turnstileSiteKey||!document.querySelector('#turnstile-box'))return;const draw=()=>{if(window.turnstile&&document.querySelector('#turnstile-box'))(turnstileWidgetId=window.turnstile.render('#turnstile-box',{sitekey:schema.turnstileSiteKey,action:'registration'}));};if(window.turnstile)return draw();const old=document.querySelector('script[data-turnstile]');if(old){old.addEventListener('load',draw,{once:true});return;}const script=document.createElement('script');script.dataset.turnstile='1';script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';script.async=true;script.defer=true;script.addEventListener('load',draw,{once:true});document.head.appendChild(script);}
-function challengeToken(){return formPreview?'':schema?.turnstileSiteKey?document.querySelector('[name="cf-turnstile-response"]')?.value||'':'';}
-function challengeMarkup(){return formPreview?'':schema?.turnstileSiteKey?'<div class="field"><label>Security verification</label><div id="turnstile-box"></div></div>':'';}
+const formPreview=new URLSearchParams(location.search).get('preview')==='1';
+function resetChallenge(){
+ if(formPreview||!window.turnstile||turnstileWidgetId===null)return;
+ try{window.turnstile.reset(turnstileWidgetId)}catch{turnstileWidgetId=null;}
+}
+function mountChallenge(){
+ if(formPreview||!schema?.turnstileSiteKey)return;
+ const node=document.querySelector('#turnstile-box');
+ if(!node)return;
+ const draw=()=>{
+  const current=document.querySelector('#turnstile-box');
+  if(!window.turnstile||!current||current.dataset.widgetMounted==='true')return;
+  try{
+   turnstileWidgetId=window.turnstile.render(current,{
+    sitekey:schema.turnstileSiteKey,
+    action:'registration',
+    'expired-callback':()=>{msg('Security check expired. Please complete it again.',true);resetChallenge();},
+    'error-callback':()=>{msg('Security check could not load. Refresh the page and try again.',true);}
+   });
+   current.dataset.widgetMounted='true';
+  }catch(e){msg('Could not display Cloudflare security verification. Refresh and try again.',true);}
+ };
+ if(window.turnstile){draw();return;}
+ let script=document.querySelector('script[data-turnstile]');
+ if(!script){
+  script=document.createElement('script');
+  script.dataset.turnstile='1';
+  script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  script.async=true;
+  script.onerror=()=>msg('Could not load Cloudflare security verification. Check your connection.',true);
+  document.head.appendChild(script);
+ }
+ script.addEventListener('load',draw,{once:true});
+}
+function challengeToken(){
+ if(formPreview)return '';
+ if(!schema?.turnstileSiteKey)throw Error('Cloudflare verification is not configured. Contact CMT.');
+ const token=window.turnstile&&turnstileWidgetId!==null?window.turnstile.getResponse(turnstileWidgetId):'';
+ if(!token)throw Error('Complete the Cloudflare security verification before continuing.');
+ return token;
+}
+function challengeMarkup(){
+ return formPreview?'':schema?.turnstileSiteKey?'<div class="field"><label>Security verification</label><div id="turnstile-box"></div></div>':'';
+}
 const esc=x=>String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const labels={F:'First Name',G:'Surname',H:'Surname at Birth / Previous Surname',I:'Preferred Name',J:"Mother's First Name",K:"Father's First Name",L:"Mother's Birth Surname (Maiden Name)",M:'Date of Birth',N:'City or Town of Birth',O:'Country of Birth',P:'Gender',Q:'Religion',R:'Nationality',S:'Identification Number',T:'Street Address',U:'Address Line 2',V:'City / Town',W:'Province',X:'Postal Code',Y:'Country of Residence',Z:'Email Address',AA:'Mobile Phone Number',AF:'Native Language',BD:'Which World Scout Jamboree(s) have you attended?',BW:'Travel Document Type',BY:'Passport / Travel Document Number',CF:'Country of Birth',CT:'Country',GM:'Do loud noises, bright lights or crowds cause you difficulty?',FT:'Do religious or personal beliefs affect your healthcare decisions?'};
 const guardian=['BI','BJ','BK','BL','BM','BN','BO','BP','BQ','BR','BS','BT','BU','BV'];
@@ -123,8 +162,6 @@ function startPage(){reference='';resumeCode='';values={};step=0;clearMsg();app.
   const resumeChoice=$('#resume').closest('.registration-choice');if(resumeChoice)resumeChoice.style.display='none';
   const divider=app.querySelector('.registration-choice-divider');if(divider)divider.style.display='none';
   $('#first').value='Test';$('#surname').value='Participant';$('#identity').value='TEST-PREVIEW-ONLY';
- } else {
-  const banner=document.createElement('p');banner.className='help';banner.innerHTML='<a href="/register?preview=1">Inspect the complete registration form without saving any data</a>';app.querySelector('.intro')?.after(banner);
  }
  mountChallenge();
  if(!schema.registrationOpen&&!formPreview){
