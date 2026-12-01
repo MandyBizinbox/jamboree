@@ -247,6 +247,7 @@ async function main(req,res){try{
   const active=input.active===undefined?Boolean(user.active):input.active;
   if(!['owner','reviewer','medical','exporter'].includes(role)||typeof active!=='boolean')return deny(res,422,'Invalid account role or status');
   if(user.id===session.id&&(role!=='owner'||!active))return deny(res,422,'You cannot remove your own owner access');
+  if(role===user.role&&active===Boolean(user.active)&&!input.password)return send(res,200,{updated:false,unchanged:true});
   const activeOwners=db.prepare("SELECT count(*) AS n FROM cmt_users WHERE role='owner' AND active=1").get().n;
   if(user.role==='owner'&&user.active&&(!active||role!=='owner')&&activeOwners<=1)return deny(res,422,'The last active owner cannot be removed');
   if(input.password!==undefined&&(typeof input.password!=='string'||input.password.length<14||input.password.length>256))return deny(res,422,'New password must be 14 to 256 characters');
