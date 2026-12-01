@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {validateSmtpSettings,validRecoveryEmail,sendSmtpEmail,verifySmtp,recoveryMessage} from './smtp.mjs';
+import {validateSesSettings,safeSesSettings,validRecoveryEmail,sendSesEmail,recoveryMessage} from './ses.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
@@ -80,14 +80,10 @@ const sessionSecret=process.env.SESSION_SECRET||'';if(sessionSecret.length<32||(
 const log=(id,action,note='',actor='public_or_system')=>db.prepare('INSERT INTO audit(registration_id,action,timestamp,note,actor_email) VALUES (?,?,?,?,?)').run(id,action,new Date().toISOString(),note,actor);
 function seal(data){const iv=crypto.randomBytes(12);const cipher=crypto.createCipheriv('aes-256-gcm',key,iv);const enc=Buffer.concat([cipher.update(JSON.stringify(data),'utf8'),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),enc]).toString('base64');}
 function unseal(data){const b=Buffer.from(data,'base64');const cipher=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));cipher.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([cipher.update(b.subarray(28)),cipher.final()]).toString());}
-function smtpSettings(){
- const row=db.prepare("SELECT setting_value FROM portal_settings WHERE setting_key='smtp_settings'").get();
+function sesSettings(){
+ const row=db.prepare("SELECT setting_value FROM portal_settings WHERE setting_key='ses_settings'").get();
  if(!row)return null;
  try{return unseal(row.setting_value);}catch{return null;}
-}
-function safeSmtpSettings(settings){
- if(!settings)return {configured:false};
- return {configured:!!settings.password,host:settings.host,port:settings.port,fromEmail:settings.fromEmail,fromName:settings.fromName,username:settings.username,passwordConfigured:!!settings.password};
 }
 function safeRecoveryTarget(row){
  try{return unseal(row.encrypted_address).email;}catch{return null;}
@@ -214,12 +210,12 @@ async function main(req,res){try{
    if(previous!==address)return deny(res,409,'This draft already has a recovery email. Contact CMT to change it.');
    if(existing.emailed_at)return deny(res,409,'Recovery details have already been sent to this email. Keep your saved recovery code safe.');
   }
-  const settings=smtpSettings();
-  if(!settings)return deny(res,503,'Email delivery is not configured. Copy your recovery details and continue.');
+  const settings=sesSettings();
+  if(!settings)return deny(res,503,'Amazon SES email delivery is not configured. Copy your recovery details and continue.');
   // The recovery code is already known to this authenticated draft creator; it is never stored as plaintext.
   // Only the exact address they bind on this one-time screen may receive it.
-  try{await sendSmtpEmail(settings,address,'Your World Scout Jamboree registration recovery details',recoveryMessage(row.reference,data.code,row.resume_expires,/^https:\/\/[a-z0-9.-]+\/[a-z0-9/_-]+$/i.test(process.env.PUBLIC_REGISTRATION_URL||'')?process.env.PUBLIC_REGISTRATION_URL:'https://wsj.theforgeza.co.za/register'));}
-  catch(e){log(row.id,'recovery_email_failed','SMTP delivery failed');return deny(res,502,'Email could not be delivered. Copy your recovery details and try again.');}
+  try{await sendSesEmail(settings,address,'Your World Scout Jamboree registration recovery details',recoveryMessage(row.reference,data.code,row.resume_expires,/^https:\/\/[a-z0-9.-]+\/[a-z0-9/_-]+$/i.test(process.env.PUBLIC_REGISTRATION_URL||'')?process.env.PUBLIC_REGISTRATION_URL:'https://wsj.theforgeza.co.za/register'));}
+  catch(e){log(row.id,'recovery_email_failed','SES delivery rejected');return deny(res,502,'Amazon SES did not accept the email. Copy your recovery details and try again.');}
   db.prepare('INSERT INTO recovery_email(registration_id,encrypted_address,created_at,emailed_at) VALUES (?,?,?,?) ON CONFLICT(registration_id) DO UPDATE SET emailed_at=excluded.emailed_at').run(row.id,seal({email:address}),stamp(),stamp());
   log(row.id,'recovery_email_sent','Recipient stored encrypted');
   return send(res,200,{sent:true});
@@ -270,31 +266,32 @@ async function main(req,res){try{
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
  if(req.method==='GET'&&req.url==='/api/admin/form-fields')return send(res,200,{fields:publicSchema.flatMap(s=>s.questions.map(q=>({section:s.section,column:q.column,label:q.label,original:fieldMap[q.column]?.field,kind:fieldMap[q.column]?.type})))});
  if(req.method==='POST'&&req.url==='/api/admin/form-fields'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);if(!fieldMap[dat.column]||typeof dat.label!=='string'||!dat.label.trim()||dat.label.length>150)return deny(res,422,'Invalid field or label');db.prepare('INSERT INTO field_overrides(column_id,label) VALUES(?,?) ON CONFLICT(column_id) DO UPDATE SET label=excluded.label').run(dat.column,dat.label.trim());log(null,'label_updated',dat.column,adminSession(req)?.email||'');return send(res,200,{saved:true});}
- if(req.method==='GET'&&req.url==='/api/admin/smtp'){
+ if(req.method==='GET'&&req.url==='/api/admin/ses'){
   if(!adminRole(req,['owner']))return deny(res);
-  return send(res,200,{smtp:safeSmtpSettings(smtpSettings())});
+  return send(res,200,{ses:safeSesSettings(sesSettings())});
  }
- if(req.method==='POST'&&req.url==='/api/admin/smtp'){
+ if(req.method==='POST'&&req.url==='/api/admin/ses'){
   if(!adminRole(req,['owner']))return deny(res);
-  const data=await body(req),previous=smtpSettings(),payload={...data};
-  if(!Object.prototype.hasOwnProperty.call(data,'password')||data.password==='')payload.password=previous?.password||'';
-  let settings;try{settings=validateSmtpSettings(payload);}catch(err){return deny(res,422,err.message);}
-  if(!settings.password)return deny(res,422,'SMTP password is required');
-  db.prepare("INSERT INTO portal_settings(setting_key,setting_value) VALUES ('smtp_settings',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").run(seal(settings));
-  log(null,'smtp_config_updated',settings.host,adminSession(req)?.email||'');
-  return send(res,200,{saved:true,smtp:safeSmtpSettings(settings)});
+  const data=await body(req),previous=sesSettings(),payload={...data};
+  // Blank keys preserve existing credentials; the full secrets never return to the browser.
+  if(!payload.accessKeyId)payload.accessKeyId=previous?.accessKeyId||'';
+  if(!payload.secretAccessKey)payload.secretAccessKey=previous?.secretAccessKey||'';
+  let settings;try{settings=validateSesSettings(payload);}catch(err){return deny(res,422,err.message);}
+  db.prepare("INSERT INTO portal_settings(setting_key,setting_value) VALUES ('ses_settings',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").run(seal(settings));
+  log(null,'ses_config_updated',settings.region,adminSession(req)?.email||'');
+  return send(res,200,{saved:true,ses:safeSesSettings(settings)});
  }
- if(req.method==='POST'&&req.url==='/api/admin/smtp/test'){
+ if(req.method==='POST'&&req.url==='/api/admin/ses/test'){
   if(!adminRole(req,['owner']))return deny(res);
-  const data=await body(req),settings=smtpSettings();
-  if(!settings)return deny(res,422,'Save SMTP settings first');
+  const data=await body(req),settings=sesSettings();
+  if(!settings)return deny(res,422,'Save Amazon SES settings first');
   const recipient=String(data.to||'').trim().toLowerCase();
-  if(!validRecoveryEmail(recipient))return deny(res,422,'Enter a valid email address');
-  if(actionLimited(req,'smtp_test',4,3600000))return deny(res,429,'SMTP test limit reached. Retry later.');
-  try{await verifySmtp(settings);await sendSmtpEmail(settings,recipient,'WSJ CMT SMTP test','This is a test of the World Scout Jamboree CMT SMTP delivery. No registration information is included.');}
-  catch(e){log(null,'smtp_test_failed','Delivery failed',adminSession(req)?.email||'');return deny(res,502,'SMTP connection or delivery failed. Verify server, port, credentials, TLS and sender authorization.');}
-  log(null,'smtp_test_sent','SMTP test sent',adminSession(req)?.email||'');
-  return send(res,200,{sent:true});
+  if(!validRecoveryEmail(recipient))return deny(res,422,'Enter a valid test recipient email address');
+  if(actionLimited(req,'ses_test',4,3600000))return deny(res,429,'SES test limit reached. Retry later.');
+  try{await sendSesEmail(settings,recipient,'WSJ CMT Amazon SES test','Amazon SES accepted this CMT test message. No registration information is included.');}
+  catch(e){log(null,'ses_test_failed','SES delivery rejected',adminSession(req)?.email||'');return deny(res,502,'Amazon SES did not accept the test email. Verify AWS Region, IAM SES SendEmail permission, verified sender and sandbox recipient rules.');}
+  log(null,'ses_test_accepted','SES accepted test message',adminSession(req)?.email||'');
+  return send(res,200,{accepted:true});
  }
  if(req.method==='GET'&&req.url==='/api/admin/me')return send(res,200,{user:adminSession(req)});
  if(req.method==='GET'&&req.url==='/api/admin/users'){if(!adminRole(req,['owner']))return deny(res);return send(res,200,{users:db.prepare('SELECT id,email,role,active,created_at FROM cmt_users ORDER BY id').all()});}
