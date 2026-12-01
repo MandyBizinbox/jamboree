@@ -18,7 +18,7 @@ export const clientOverrides={
  CE:'City or Town of Birth',CG:'Nationality at birth (if different)',CH:'Additional nationalities',
  CJ:'Marital Status',CK:'Please Specify Your Marital Status',CL:'Are you currently a student?',
  CM:'Is a family member a citizen of the European Union (EU), European Economic Area (EEA), or Switzerland?',
- CU:'Relationship to this family member',CV:'Please Specify Your Relationship',CW:'Do you live in a country different from your nationality?',
+ CU:'Relationship to this family member',CV:'Please Specify Your Relationship',CW:'Do you live in a country different from your nationality?',CX:'Current country of residence',
  CY:'First Schengen country of entry (CMT assigned)',CZ:'Have you previously provided fingerprints for a Schengen visa application?',
  DA:'Previous fingerprint date and visa sticker number (if known)',
  FQ:'Please describe your chronic medical conditions',FR:'Medication names and dosages',FS:'Does any medication require refrigeration?',
