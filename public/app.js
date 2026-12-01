@@ -131,10 +131,47 @@ function startPage(){reference='';resumeCode='';values={};step=0;clearMsg();app.
  $('#resume').onclick=async()=>{try{const ref=$('#ref').value.trim(),code=$('#secret').value.trim();const j=await api('/api/drafts/resume',{reference:ref,code,turnstileToken:challengeToken()});reference=ref;resumeCode=code;values=j.values;step=0;renderSection();}catch(e){resetChallenge();msg(e.message,true)}};
 }
 function showRecovery(){clearMsg();app.innerHTML=`<div class="card"><h2>Keep your draft recovery details safe</h2><p class="intro">Please save both values now. The code is shown only once, expires after 30 days and cannot be recovered from the registration page.</p><div class="field"><label>Reference</label><div class="refs">${esc(reference)}</div></div><div class="field"><label>Recovery Code</label><div class="refs">${esc(resumeCode)}</div></div><div class="actions"><button id="copy">Copy Recovery Details</button><button class="primary" id="begin">I Saved My Details · Continue</button></div></div>`;$('#copy').onclick=()=>navigator.clipboard.writeText(`WSJ Registration\nReference: ${reference}\nRecovery code: ${resumeCode}`).then(()=>msg('Copied to clipboard')).catch(()=>msg('Copy manually; browser clipboard unavailable.',true));$('#begin').onclick=()=>{step=0;renderSection()};}
-async function renderReview(){clearMsg();let problems=[];try{const j=await api('/api/drafts/check',{reference,code:resumeCode,values});problems=j.issues||[];}catch(e){msg(e.message,true);return;}
- app.innerHTML=`<div class="card"><small>FINAL REVIEW</small><h2>Review Your Registration</h2><p class="intro">Check your information and correct any missing required answers before submitting to the Contingent Management Team.</p>${nav()}<div class="review-row"><span>Participant</span><strong>${esc(values.F)} ${esc(values.G)}</strong></div><div class="review-row"><span>Role</span><strong>${esc(values.A)}</strong></div><div class="review-row"><span>Date of Birth</span><strong>${esc(values.M)}</strong></div><div class="review-row"><span>Troop / Team</span><strong>${esc(values.E||'Pending CMT allocation')}</strong></div>${problems.length?`<div class="error"><strong>${problems.length} issue(s) to resolve</strong><ul>${problems.map(t=>`<li>${esc(t)}</li>`).join('')}</ul></div>`:`<div class="success">All required form sections have passed validation.</div>`}${challengeMarkup()}<label class="consent"><input type="checkbox" id="consent" ${values['form_only.consent']?'checked':''}> I confirm that the information is accurate and consent to its use for Jamboree registration according to the published privacy notice.</label><p class="note">The official privacy and cross-border processing notice requires CMT approval before public launch.</p><div class="actions"><button id="edit">Back to Form</button><button class="primary" id="submit" ${problems.length?'disabled':''}>Submit for CMT Review</button></div></div>`;
- mountChallenge();document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(Number(b.dataset.go)));$('#edit').onclick=()=>renderSection();$('#consent').onchange=e=>values['form_only.consent']=e.target.checked;
- $('#submit').onclick=async()=>{try{if(busy)return;busy=true;const j=await api('/api/drafts/submit',{reference,code:resumeCode,values,turnstileToken:challengeToken()});reference='';resumeCode='';values={};app.innerHTML=`<div class="card"><h2>Registration Submitted</h2><p>Your registration reference is <strong>${esc(j.reference)}</strong>.</p><p>The Contingent Management Team will review the details. The previous draft recovery code has been revoked.</p><button class="primary" id="another">Register Another Participant</button></div>`;$('#another').onclick=startPage;}catch(e){msg(e.message,true);await renderReview();}finally{busy=false}};
+async function renderReview(){
+ clearMsg();
+ let problems=[];
+ try{const j=await api('/api/drafts/check',{reference,code:resumeCode,values});problems=j.issues||[];}catch(e){msg(e.message,true);return;}
+ const consentErrors=['Registration consent required','Explicit consent for medical and accessibility information is required','Polish organisers GDPR agreement must be explicitly accepted','Privacy notice acknowledgment version missing','Name of person providing consent is required'];
+ const fieldProblems=problems.filter(x=>!consentErrors.some(c=>x.includes(c)));
+ const legalLink=schema.gdprAgreementUrl?'<a href="'+esc(schema.gdprAgreementUrl)+'" target="_blank" rel="noopener noreferrer">Read the Polish organisers’ GDPR agreement</a>':'Polish organisers’ GDPR agreement awaiting CMT approval';
+ app.innerHTML=`<div class="card"><small>FINAL REVIEW</small><h2>Review Your Registration</h2><p class="intro">Confirm the information for the participant before submitting it to CMT.</p>${nav()}
+ <div class="review-row"><span>Participant</span><strong>${esc(values.F)} ${esc(values.G)}</strong></div>
+ <div class="review-row"><span>Role</span><strong>${esc(values.A)}</strong></div>
+ <div class="review-row"><span>Date of Birth</span><strong>${esc(values.M)}</strong></div>
+ <div class="review-row"><span>Troop</span><strong>${esc(values['form_only.troop_name']||'CMT assignment pending')}</strong></div>
+ ${fieldProblems.length?`<div class="error"><strong>${fieldProblems.length} issue(s) to resolve</strong><ul>${fieldProblems.map(t=>`<li>${esc(t)}</li>`).join('')}</ul></div>`:'<div class="success">Registration answers have passed section validation. Please review the separate consents below.</div>'}
+ <h3>Privacy and consent</h3>
+ <p><a href="/privacy" target="_blank" rel="noopener noreferrer">Read the Scouts SA registration privacy notice</a>.</p>
+ <div class="field"><label for="consent-name">Full name of parent, guardian or adult providing consent</label><input id="consent-name" autocomplete="name" value="${esc(values['form_only.consent_name']||'')}"></div>
+ <label class="consent"><input type="checkbox" id="consent" ${values['form_only.consent']?'checked':''}> I have read the registration privacy notice, confirm the information is accurate, and authorize its use for registration and contingent management.</label>
+ <label class="consent"><input type="checkbox" id="health-consent" ${values['form_only.health_consent']?'checked':''}> I explicitly agree to the processing and necessary sharing of health, medical, allergy and accessibility details for the participant's safety and Jamboree participation.</label>
+ <p>${legalLink}</p>
+ <label class="consent"><input type="checkbox" id="gdpr-consent" ${values.B==='Yes'?'checked':''} ${schema.gdprAgreementUrl?'':'disabled'}> I have read and agree to the Polish organisers' separate GDPR agreement (not preselected).</label>
+ ${challengeMarkup()}
+ <div class="actions"><button id="edit">Back to Form</button><button class="primary" id="submit" ${fieldProblems.length||!schema.registrationPrivacyReady?'disabled':''}>Submit for CMT Review</button></div></div>`;
+ mountChallenge();document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(Number(b.dataset.go)));$('#edit').onclick=()=>renderSection();
+ $('#submit').onclick=async()=>{
+  if(busy)return;busy=true;
+  try{
+   const name=$('#consent-name').value.trim();
+   if(name.length<3||name.length>150)throw Error('Enter the full name of the person giving consent.');
+   if(!$('#consent').checked||!$('#health-consent').checked||!$('#gdpr-consent').checked)throw Error('All three consent decisions must be reviewed and explicitly accepted before submission.');
+   values['form_only.consent_name']=name;
+   values['form_only.consent']=$('#consent').checked;
+   values['form_only.health_consent']=$('#health-consent').checked;
+   values['form_only.gdpr_consent']=$('#gdpr-consent').checked;
+   values.B=$('#gdpr-consent').checked?'Yes':'No';
+   const j=await api('/api/drafts/submit',{reference,code:resumeCode,values,turnstileToken:challengeToken()});
+   reference='';resumeCode='';values={};
+   app.innerHTML=`<div class="card"><h2>Registration Submitted</h2><p>Your registration reference is <strong>${esc(j.reference)}</strong>.</p><p>The Contingent Management Team will review your information. The previous draft recovery code is now revoked.</p><button class="primary" id="another">Register Another Participant</button></div>`;
+   $('#another').onclick=startPage;
+  }catch(e){resetChallenge();msg(e.message,true);}
+  finally{busy=false;}
+ };
 }
 function loginPage(){app.innerHTML=`<div class="card"><h2>Private CMT Dashboard</h2><p class="intro">Only authorised contingent administrators may access registrations, exports or personal information.</p><div class="field"><label for="email">Administrator Email</label><input id="email" type="email" autocomplete="username"></div><div class="field"><label for="pass">Administrator Password</label><input id="pass" type="password" autocomplete="current-password"></div><div class="actions"><button class="primary" id="login">Sign In</button></div></div>`;$('#login').onclick=async()=>{try{await api('/api/admin/login',{email:$('#email').value.trim(),password:$('#pass').value});if(location.pathname==='/cmt/form-builder')await formBuilder();else await dashboard();}catch(e){msg(e.message,true)}};}
 async function fileDownload(route,name){const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',credentials:'same-origin'});if(!r.ok){const j=await r.json();throw Error(j.error||'Download failed');}const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
