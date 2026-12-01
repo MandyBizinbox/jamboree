@@ -12,7 +12,7 @@ const emergencyColumns=['DP','DQ','DR','DS','DT','DU','DV','DW','DX','DY','DZ','
 const allergyColumns=columns.slice(columns.indexOf('EH'),columns.indexOf('FO')+1);
 const yesno = ['Yes','No'];
 export const clientOverrides={
- S:'Identification Number',T:'Street Address',U:'Address Line 2',W:'Province',AA:'Mobile Phone Number',
+ S:'South African ID Number',T:'Street Address',U:'Address Line 2',W:'Province',AA:'Mobile Phone Number',
  BE:'Jamboree T-Shirt Size',BD:'Have you attended a previous World Scout Jamboree?',
  BX:'Other Travel Document Type',BZ:'Date of Issue',CA:'Expiry Date',CB:'Issuing Country',
  CE:'City or Town of Birth',CG:'Nationality at birth (if different)',CH:'Additional nationalities',
@@ -153,6 +153,18 @@ export function normalize(raw){const v={...raw};
 export function validateSection(v,index){const section=publicSections[index];if(!section)return ['Invalid section'];let errors=[];
 
  for(const q of section.questions){const c=q.excel_column;if(!fieldMap[c]||!visible(c,v))continue;if(required(c,v)&&!String(v[c]||'').trim())errors.push(`${clientOverrides[c]||q.display_question||q.question} is required`);if(v[c]&&options(c)&&!options(c).includes(v[c]))errors.push(`${c}: invalid selection`);}
+ if(section.section.startsWith('02.')){
+  for(const [key,label] of [['L',"Mother's Birth Surname (Maiden Name)"],['form_only.mother_current_surname',"Mother's Current Surname"],['form_only.father_surname',"Father's Surname"]]){
+   if(typeof v[key]!=='string'||!v[key].trim())errors.push(label+' is required');
+  }
+ }
+ for(const emailCol of ['Z','BN','DU']){
+  if(visible(emailCol,v)&&String(v[emailCol]||'').trim()){
+   const confirmation=v['form_only.confirm_email_'+emailCol];
+   if(!validEmail(confirmation)||confirmation.trim().toLowerCase()!==v[emailCol].trim().toLowerCase())
+    errors.push(emailCol+': Confirm Email Address must match');
+  }
+ }
  if(section.section.startsWith('06.') && !yesno.includes(v['form_only.previous_jamboree']))errors.push('Previous Jamboree experience is required');
  if(section.section.startsWith('09.') && v.CL==='I am not a student' && !yesno.includes(v['form_only.has_employer']))errors.push('Employment screening is required');
  if(section.section.startsWith('05.') && v.AF==='Other' && !String(v['form_only.native_language_other']||'').trim())errors.push('Please specify your native language');
@@ -171,8 +183,9 @@ export function validateSection(v,index){const section=publicSections[index];if(
  return [...new Set(errors)];
 }
 export function validateAll(v){let errors=[];for(let i=0;i<publicSections.length;i++)errors.push(...validateSection(v,i).map(e=>`${publicSections[i].section}: ${e}`)); if(!['Self','Parent / Legal Guardian','Authorised Representative'].includes(v['form_only.completed_by']))errors.push('Person completing registration must be identified');
- for(const col of ['AA','BO','DV'])if(visible(col,v)&&required(col,v)&&String(v[col]||'').replace(/\D/g,'').length<9)errors.push(`${col}: enter a complete phone number including country code`);
+ for(const col of ['AA','BO','DV'])if(visible(col,v)&&required(col,v)&&!/^\+[1-9]\d{6,14}$/.test(String(v[col]||'').replace(/[\s().-]/g,'')))errors.push(`${col}: select a country dialing code and enter a valid contact number`);
  for(const col of ['Z','BN','DU'])if(visible(col,v)&&required(col,v)&&!validEmail(v[col]))errors.push(`${col}: enter a valid email address`);
+ if(!/^\d{13}$/.test(String(v.S||'')))errors.push('A 13-digit South African ID number is required');
  if(!validCalendarDate(v.M)||v.M>'2027-07-30'||v.M<'1900-01-01')errors.push('Enter a valid participant date of birth');
  if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')errors.push('Youth registration must be completed by a parent or legal guardian');
  if(v['form_only.consent']!==true)errors.push('Registration consent required');
