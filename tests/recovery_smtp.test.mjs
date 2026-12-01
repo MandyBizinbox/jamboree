@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {validateSesSettings,safeSesSettings,validRecoveryEmail,recoveryMessage} from '../ses.mjs';
+import {sesSettingsFromEnv,validRecoveryEmail,recoveryMessage} from '../ses.mjs';
 
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
@@ -15,16 +15,19 @@ test('registration entry fields clearly identify the participant',()=>{
  for(const label of ['Participant First Name','Participant Surname','Participant South African ID Number','Participant Date of Birth'])
   assert.ok(app.includes(label),label);
 });
-test('Amazon SES settings validate Region and IAM credentials, and redact sensitive fields',()=>{
- const valid=validateSesSettings({region:'af-south-1',accessKeyId:'AKIA1234567890123456',secretAccessKey:'synthetic-iam-secret-123456789012345678901',fromEmail:'registration@example.org',fromName:'WSJ Contingent'});
- assert.equal(valid.region,'af-south-1');
- assert.throws(()=>validateSesSettings({...valid,region:'http://localhost'}));
- assert.throws(()=>validateSesSettings({...valid,accessKeyId:'SES SMTP user'}));
- assert.throws(()=>validateSesSettings({...valid,secretAccessKey:'short'}));
- assert.throws(()=>validateSesSettings({...valid,fromName:'bad\r\nFrom: hacker'}));
- const safe=safeSesSettings(valid);assert.equal(safe.configured,true);
- assert.equal(JSON.stringify(safe).includes(valid.accessKeyId),false);
- assert.equal(JSON.stringify(safe).includes(valid.secretAccessKey),false);
+test('SES API configuration reads John's private environment variables only',()=>{
+ const env={SES_AWS_REGION:'af-south-1',SES_AWS_ACCESS_KEY:'AKIA1234567890123456',SES_AWS_SECRET_ACCESS_KEY:'synthetic-iam-secret-123456789012345678901',MAIL_FROM_ADDRESS:'registration@example.org',MAIL_FROM_NAME:'Scouts South Africa - WSJ26'};
+ const settings=sesSettingsFromEnv(env);
+ assert.equal(settings.region,'af-south-1');
+ assert.equal(settings.fromEmail,'registration@example.org');
+ assert.equal(settings.fromName,'Scouts South Africa - WSJ26');
+ assert.equal(sesSettingsFromEnv({...env,SES_AWS_REGION:'http://bad'}),null);
+ assert.equal(sesSettingsFromEnv({...env,SES_AWS_ACCESS_KEY:'SES SMTP user'}),null);
+ assert.equal(sesSettingsFromEnv({...env,SES_AWS_SECRET_ACCESS_KEY:'short'}),null);
+ assert.equal(sesSettingsFromEnv({...env,MAIL_FROM_ADDRESS:'not-an-email'}),null);
+ assert.equal(sesSettingsFromEnv({...env,MAIL_FROM_NAME:'bad\\r\\nHeader: injected'}),null);
+ assert.equal(sesSettingsFromEnv({...env,SES_AWS_REGION:undefined,AWS_REGION:'eu-west-1'}).region,'eu-west-1');
+ assert.equal(sesSettingsFromEnv({}),null);
 });
 test('recovery email is strictly validated and contains only reference and private recovery code',()=>{
  assert.equal(validRecoveryEmail('parent@example.org'),true);
@@ -42,10 +45,8 @@ test('recovery code email route requires draft credentials, address confirmation
  assert.match(server,/seal\(\{email:address\}\)/);
  assert.match(server,/sendSesEmail\(settings,address/);
 });
-test('CMT Amazon SES management requires owner and does not return keys',()=>{
- assert.match(server,/\/api\/admin\/ses/);
- assert.match(server,/adminRole\(req,\['owner'\]\)/);
- assert.match(server,/safeSesSettings\(settings\)/);
- assert.match(app,/Amazon SES & Recovery Email Settings/);
- assert.match(app,/Send SES Test Email/);
+test('CMT has no backend AWS credential input or privileged SES configuration API',()=>{
+ assert.doesNotMatch(app,/SES Email Settings|sesManager|ses-access|ses-secret/);
+ assert.doesNotMatch(server,/\/api\/admin\/ses/);
+ assert.match(server,/sesSettingsFromEnv\(\)/);
 });
