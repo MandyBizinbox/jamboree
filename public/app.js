@@ -2,6 +2,10 @@ const $=(x)=>document.querySelector(x),app=$('#app'),notice=$('#notice');
 let schema,reference='',resumeCode='',values={},step=0, busy=false;
 let turnstileWidgetId=null;
 const formPreview=new URLSearchParams(location.search).get('preview')==='1';
+const emailedResume=new URLSearchParams(location.hash.startsWith('#')?location.hash.slice(1):'').get('resume');
+// The private resume link contains bearer credentials. Strip them before
+// loading the Turnstile widget or sending any network requests.
+if(emailedResume)history.replaceState(null,'',location.pathname+location.search);
 function resetChallenge(){
  if(formPreview||!window.turnstile||turnstileWidgetId===null)return;
  try{window.turnstile.reset(turnstileWidgetId)}catch{turnstileWidgetId=null;}
@@ -251,7 +255,7 @@ function showRecovery(){
     <div class="field"><label>Private Recovery Code</label><div class="refs">${esc(resumeCode)}</div></div>
     <button type="button" id="copy-fallback">Copy Recovery Details</button>`;
    $('#copy-fallback').onclick=async()=>{
-    try{await navigator.clipboard.writeText(`WSJ Registration\\nReference: ${reference}\\nRecovery code: ${resumeCode}`);msg('Recovery details copied. Store them privately.');}
+    try{await navigator.clipboard.writeText(`WSJ Registration\nReference: ${reference}\nRecovery code: ${resumeCode}`);msg('Recovery details copied. Store them privately.');}
     catch{msg('Copy the displayed reference and code manually.',true);}
    };
    $('#recovery-status').textContent='You can proceed without an email, but you must save the displayed reference and code to resume later.';
@@ -404,13 +408,9 @@ async function userManager(){
 }
 async function formBuilder(){try{const r=await api('/api/admin/form-fields');const name=await api('/api/admin/me');app.innerHTML=`<div class="card"><button id="backadmin">← Dashboard</button><h2>Form Label Manager</h2><p class="intro">Edit only participant-facing labels. Original Excel columns, dropdown export identifiers, approved requirements and conditional logic cannot be changed here.</p><div class="field"><label>Filter field</label><input id="filter" placeholder="Search by label, column or section"></div><div id="editable"></div></div>`;$('#backadmin').onclick=dashboard;const draw=()=>{const q=$('#filter').value.toLowerCase();$('#editable').innerHTML=r.fields.filter(x=>`${x.section} ${x.column} ${x.label}`.toLowerCase().includes(q)).slice(0,60).map(f=>`<div class="field field-edit"><label>${esc(f.column)} · ${esc(f.section)}</label><div class="row"><input data-edit="${esc(f.column)}" value="${esc(f.label)}"><button data-save-label="${esc(f.column)}">Save Label</button></div><small>Source field: ${esc(f.original||'')}</small></div>`).join('');document.querySelectorAll('[data-save-label]').forEach(b=>b.onclick=async()=>{try{await api('/api/admin/form-fields',{column:b.dataset.saveLabel,label:document.querySelector(`[data-edit="${b.dataset.saveLabel}"]`).value});msg('Updated '+b.dataset.saveLabel+' display label');}catch(e){msg(e.message,true)}});};$('#filter').oninput=draw;draw();}catch(e){if(/login|required/i.test(e.message))loginPage();else msg(e.message,true)}}
 (async()=>{try{schema=await api('/api/schema');schema.countries=(await api('/api/countries')).countries;if(location.pathname==='/cmt/form-builder')await formBuilder();else if(location.pathname.startsWith('/cmt'))await dashboard();else {
- const saved=new URLSearchParams(location.hash.startsWith('#')?location.hash.slice(1):'').get('resume');
- // Strip the credential-bearing URL fragment before displaying the page or
- // loading the third-party challenge script. The token is never sent in HTTP URLs.
- if(location.hash)history.replaceState(null,'',location.pathname+location.search);
  startPage();
- if(saved){
-  const match=/^(WSJ-[A-Z0-9-]{6,80})\\.([A-Za-z0-9_-]{24,256})$/.exec(saved);
+ if(emailedResume){
+  const match=/^(WSJ-[A-Z0-9-]{6,80})\.([A-Za-z0-9_-]{24,256})$/.exec(emailedResume);
   if(match){
    $('#ref').value=match[1];$('#secret').value=match[2];
    $('#resume-registration-heading').textContent='Resume From Your Email';
