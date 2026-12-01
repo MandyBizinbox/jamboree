@@ -220,7 +220,31 @@ function startPage(){reference='';resumeCode='';values={};step=0;clearMsg();app.
  const j=await api('/api/drafts',{role,firstName,surname,dob,patrol,troop:role==='Youth Participants'?patrol:'',completedBy,identificationNumber,privacyAcknowledged:$('#privacy-start').checked,privacyVersion:'2026-12-v1',jamboreeNumber,turnstileToken:challengeToken()});reference=j.reference;resumeCode=j.code;values=j.values;showRecovery();}catch(e){resetChallenge();msg(e.message,true)}};
  $('#resume').onclick=async()=>{try{const ref=$('#ref').value.trim(),code=$('#secret').value.trim();const j=await api('/api/drafts/resume',{reference:ref,code,turnstileToken:challengeToken()});reference=ref;resumeCode=code;values=j.values;step=0;renderSection();}catch(e){resetChallenge();msg(e.message,true)}};
 }
-function showRecovery(){clearMsg();app.innerHTML=`<div class="card"><h2>Keep your draft recovery details safe</h2><p class="intro">Please save both values now. The code is shown only once, expires after 30 days and cannot be recovered from the registration page.</p><div class="field"><label>Reference</label><div class="refs">${esc(reference)}</div></div><div class="field"><label>Recovery Code</label><div class="refs">${esc(resumeCode)}</div></div><div class="actions"><button id="copy">Copy Recovery Details</button><button class="primary" id="begin">I Saved My Details · Continue</button></div></div>`;$('#copy').onclick=()=>navigator.clipboard.writeText(`WSJ Registration\nReference: ${reference}\nRecovery code: ${resumeCode}`).then(()=>msg('Copied to clipboard')).catch(()=>msg('Copy manually; browser clipboard unavailable.',true));$('#begin').onclick=()=>{step=0;renderSection()};}
+function showRecovery(){
+ clearMsg();
+ app.innerHTML=`<div class="card"><h2>Save or email your draft recovery details</h2>
+ <p class="intro">Use the registration reference and private recovery code to return to this application. The code expires after 30 days. Keep it private and do not forward the message to anyone else.</p>
+ <div class="field"><label>Registration Reference</label><div class="refs">${esc(reference)}</div></div>
+ <div class="field"><label>Private Recovery Code</label><div class="refs">${esc(resumeCode)}</div></div>
+ <h3>Email recovery details to the person completing this registration</h3>
+ <p class="note">Enter and confirm the email address you control. We will send only the reference and recovery code, not the participant's ID, medical information, or registration answers. The email can be sent once and cannot be redirected afterward.</p>
+ <div class="field"><label for="recovery-email">Recovery Email Address</label><input id="recovery-email" type="email" autocomplete="email" placeholder="applicant@example.com"></div>
+ <div class="field"><label for="recovery-email-confirm">Confirm Recovery Email Address</label><input id="recovery-email-confirm" type="email" autocomplete="off" placeholder="Re-enter email address"></div>
+ <div class="actions"><button id="email-recovery">Email My Recovery Details</button><button id="copy">Copy Recovery Details</button><button class="primary" id="begin">Continue to Registration</button></div>
+ <p class="note">If email is not configured or delivery fails, copy and store these details safely, then continue.</p></div>`;
+ $('#copy').onclick=()=>navigator.clipboard.writeText(`WSJ Registration\nReference: ${reference}\nRecovery code: ${resumeCode}`).then(()=>msg('Copied to clipboard')).catch(()=>msg('Copy manually; browser clipboard unavailable.',true));
+ $('#email-recovery').onclick=async()=>{
+  const button=$('#email-recovery');button.disabled=true;
+  try{
+   const email=$('#recovery-email').value.trim(),confirmEmail=$('#recovery-email-confirm').value.trim();
+   if(!email||email.toLowerCase()!==confirmEmail.toLowerCase())throw Error('Enter the same valid recovery email address twice.');
+   const result=await api('/api/drafts/recovery-email',{reference,code:resumeCode,email,confirmEmail});
+   if(result.sent){$('#recovery-email').disabled=true;$('#recovery-email-confirm').disabled=true;button.textContent='Recovery Email Sent';msg('Recovery details sent. Keep your own copy as well.');return;}
+  }catch(e){msg(e.message,true);}
+  button.disabled=false;
+ };
+ $('#begin').onclick=()=>{step=0;renderSection()};
+}
 async function renderReview(){
  clearMsg();
  let problems=[];
