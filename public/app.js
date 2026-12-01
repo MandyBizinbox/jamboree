@@ -86,7 +86,7 @@ function isVisible(c){const v=values;
  if(c==='BD')return v['form_only.previous_jamboree']==='Yes';
  if(c==='BX')return String(v.BW||'').toLowerCase().includes('other');
  if(c==='CG')return v['form_only.nationality_changed']==='Yes';
- if(['CN','CO','CP','CQ','CR','CS','CT'].includes(c))return v.CL==='I am a student'||v['form_only.has_employer']==='Yes';
+ if(['CN','CO','CP','CQ','CR','CS','CT'].includes(c))return v.CM==='Yes';
  if(c==='CH')return v['form_only.additional_nationalities']==='Yes';
  if(c==='CK')return String(v.CJ||'').startsWith('Other');if(c==='CU')return v.CM==='Yes';if(c==='CV')return v.CM==='Yes'&&v.CU==='Other';if(c==='CX')return v.CW==='Yes';if(c==='DA')return v.CZ==='Yes';
  if(c==='EE')return v.ED==='Yes';if(c==='EF')return v.ED==='Yes'&&v.EE==='Other';
@@ -177,7 +177,7 @@ function attachInputs(){
   el.addEventListener('change',sync);
   if(el.dataset.local)el.addEventListener('input',sync);
  });
- document.querySelectorAll('[data-col]').forEach(el=>{el.addEventListener(['TEXTAREA','INPUT'].includes(el.tagName)&&!['radio','checkbox'].includes(el.type)?'input':'change',()=>{if(el.type==='radio'&&!el.checked)return;const key=el.dataset.col;values[key]=el.type==='checkbox'?el.checked:el.value;if(el.tagName==='SELECT'||el.type==='radio'){
+ document.querySelectorAll('[data-col]').forEach(el=>{el.addEventListener(['TEXTAREA','INPUT'].includes(el.tagName)&&!['radio','checkbox'].includes(el.type)?'input':'change',()=>{if(el.type==='radio'&&!el.checked)return;const key=el.dataset.col;values[key]=el.type==='checkbox'?el.checked:el.value;if(key==='CM'&&values.CM!=='Yes'){for(const dependent of ['CN','CO','CP','CQ','CR','CS','CT','CU','CV'])delete values[dependent];}if(el.tagName==='SELECT'||el.type==='radio'){
   const preserve=document.activeElement?.dataset.col, scroll=window.scrollY;renderSection(false);window.scrollTo({top:scroll,behavior:'instant'});if(preserve&&document.querySelector(`[data-col="${preserve}"]`))document.querySelector(`[data-col="${preserve}"]`).focus({preventScroll:true});
  }});});}
 function nav(){return `<nav class="steps" aria-label="Registration sections">${schema.sections.map((s,i)=>`<button type="button" class="${step===i?'active':''}" data-go="${i}" ${step===i?'aria-current="step"':''}>${String(i+1).padStart(2,'0')} · ${esc(headingNames[s.section.slice(0,2)]||s.section)}</button>`).join('')}</nav>`;}
