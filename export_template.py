@@ -23,9 +23,13 @@ def cell_xml(column, row, value, previous=''):
     attrs = re.search(r'\bs="(\d+)"', previous)
     style = ' s="'+attrs.group(1)+'"' if attrs else ''
     value = str(value if value is not None else '')
-    # Prevent formula injection; XML encoding retains literal contents.
-    if value.lstrip().startswith(('=', '+', '-', '@')) and not re.fullmatch(r'-?\d+(?:\.\d+)?', value.strip()):
-        value = "'" + value
+    # Cell is explicitly t="inlineStr"; its text cannot become an Excel formula.
+    # Never prefix telephone numbers with an apostrophe (+27 must remain +27).
+    # XML 1.0 forbids C0 controls, surrogates, U+FFFE and U+FFFF.
+    value = ''.join(ch for ch in value if ch in '\\t\\n\\r' or
+                    (0x20 <= ord(ch) <= 0xD7FF) or
+                    (0xE000 <= ord(ch) <= 0xFFFD and ord(ch) not in (0xFFFE, 0xFFFF)) or
+                    (0x10000 <= ord(ch) <= 0x10FFFF))
     return f'<c r="{column}{row}"{style} t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>'
 
 def render(source, rows, ordered_columns):
