@@ -192,7 +192,7 @@ export function validateAll(v){let errors=[];for(let i=0;i<publicSections.length
  if(v['form_only.health_consent']!==true)errors.push('Explicit consent for medical and accessibility information is required');
  if(typeof v['form_only.consent_name']!=='string'||v['form_only.consent_name'].trim().length<3||v['form_only.consent_name'].length>150)errors.push('Name of person providing consent is required');
  if(v['form_only.privacy_notice_version']!=='2026-12-v1')errors.push('Privacy notice acknowledgment version missing');
- if(v.B!=='Yes')errors.push('Polish organisers GDPR agreement must be explicitly accepted; it cannot be preselected');
+ if(v.B!=='Yes')errors.push('Jamboree data sharing consent is required and must be explicitly accepted');
  return errors;}
 export const publicSchema=publicSections.map(s=>({...s,questions:s.questions.filter(q=>!headingColumns.has(q.excel_column)).map(q=>({column:q.excel_column,label:clientOverrides[q.excel_column]||q.display_question||q.question,options:options(q.excel_column),type:fieldMap[q.excel_column]?.type||'',required:!!q.required}))}));
 export function assertSchema(){if(columns.length!==197||new Set(columns).size!==197)throw Error('197-column mapping integrity failed');}
