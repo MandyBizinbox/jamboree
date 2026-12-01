@@ -15,7 +15,7 @@ test('registration entry fields clearly identify the participant',()=>{
  for(const label of ['Participant First Name','Participant Surname','Participant South African ID Number','Participant Date of Birth'])
   assert.ok(app.includes(label),label);
 });
-test('SES API configuration reads John's private environment variables only',()=>{
+test('SES API configuration reads private environment variables only',()=>{
  const env={SES_AWS_REGION:'af-south-1',SES_AWS_ACCESS_KEY:'AKIA1234567890123456',SES_AWS_SECRET_ACCESS_KEY:'synthetic-iam-secret-123456789012345678901',MAIL_FROM_ADDRESS:'registration@example.org',MAIL_FROM_NAME:'Scouts South Africa - WSJ26'};
  const settings=sesSettingsFromEnv(env);
  assert.equal(settings.region,'af-south-1');
