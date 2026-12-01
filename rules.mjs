@@ -161,7 +161,7 @@ export function validateSection(v,index){const section=publicSections[index];if(
  for(const emailCol of ['Z','BN','DU']){
   if(visible(emailCol,v)&&String(v[emailCol]||'').trim()){
    const confirmation=v['form_only.confirm_email_'+emailCol];
-   if(!validEmail(confirmation)||confirmation.trim().toLowerCase()!==v[emailCol].trim().toLowerCase())
+   if(typeof confirmation!=='string'||!validEmail(confirmation.trim())||confirmation.trim().toLowerCase()!==v[emailCol].trim().toLowerCase())
     errors.push(emailCol+': Confirm Email Address must match');
   }
  }
