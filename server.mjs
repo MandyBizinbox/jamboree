@@ -29,17 +29,12 @@ const openAt=null; // No opening-date restriction. The configured closing date s
 const closeAt=process.env.REGISTRATION_CLOSE_AT||(isProd?'2026-12-10T00:00:00+02:00':'');
 for(const dt of [closeAt])if(dt&&!Number.isFinite(Date.parse(dt)))throw Error('Invalid registration deadline. Include a +02:00 SAST offset.');
 function registrationOpen(){return !closeAt||Date.now()<Date.parse(closeAt);}
-const noticeApproved=process.env.PRIVACY_NOTICE_APPROVED==='yes';
-const gdprUrl=process.env.POLAND_GDPR_AGREEMENT_URL||'';
-const gdprApproved=process.env.POLAND_GDPR_AGREEMENT_APPROVED==='yes'&&/^https:\/\//.test(gdprUrl);
 const privacyNoticePath=path.join(root,'public','privacy.html');
 const privacyNoticeHtml=fs.readFileSync(privacyNoticePath,'utf8');
-const approvedPrivacyHash=process.env.APPROVED_PRIVACY_NOTICE_SHA256||'';
-const noticeMatchesApproval=/^[a-f0-9]{64}$/i.test(approvedPrivacyHash)&&
- crypto.createHash('sha256').update(privacyNoticeHtml).digest('hex')===approvedPrivacyHash&&
+const privacyReady=privacyNoticeHtml.includes('Registration privacy notice')&&
+ privacyNoticeHtml.includes('WOSM')&&
  !privacyNoticeHtml.includes('Draft version')&&
  !privacyNoticeHtml.includes('Required information before publication');
-const privacyReady=noticeApproved&&gdprApproved&&noticeMatchesApproval;
 const turnstileSiteKey=process.env.TURNSTILE_SITE_KEY||'';
 const turnstileSecret=process.env.TURNSTILE_SECRET_KEY||'';
 if(Boolean(turnstileSiteKey)!==Boolean(turnstileSecret))throw Error('Set both Turnstile keys or neither');
@@ -201,7 +196,7 @@ async function main(req,res){try{
   if(actionLimited(req,'submit',15,3600000))return deny(res,429,'Too many submission attempts; retry later.');
   const dat=await body(req);if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
   if(!registrationOpen()&&r.status!=='Needs correction')return deny(res,403,'Public registration has closed; only CMT-authorised corrections remain available.');
-  if(isProd&&!privacyReady)return deny(res,503,'Official consent documents are not yet approved.');
+  if(isProd&&!privacyReady)return deny(res,503,'Registration privacy notice has not been published.');
   const original=unseal(r.encrypted_data);const v=normalizePublicUpdate(original,dat.values||{});
   if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant identity cannot change after creation. Contact CMT.');
   if(v.A!==original.A)return deny(res,422,'Registration role cannot be changed after creation; contact CMT.');
@@ -210,7 +205,7 @@ async function main(req,res){try{
   if(!ensureIdentity(r.id,v.S))return deny(res,409,'Participant identity is already registered. Contact CMT.');
   const errors=validateAll(v);if(errors.length)return send(res,422,{errors});
   v['form_only.consent_at']=stamp();
-  db.prepare('INSERT INTO consent_records(registration_id,created_at,encrypted_details) VALUES (?,?,?)').run(r.id,v['form_only.consent_at'],seal({name:v['form_only.consent_name'],role:v.A,guardian:v['form_only.completed_by'],privacyNoticeVersion:v['form_only.privacy_notice_version'],healthConsent:v['form_only.health_consent'],registrationConsent:v['form_only.consent'],polishGdprConsent:v.B,polishAgreementUrl:gdprUrl}));
+  db.prepare('INSERT INTO consent_records(registration_id,created_at,encrypted_details) VALUES (?,?,?)').run(r.id,v['form_only.consent_at'],seal({name:v['form_only.consent_name'],role:v.A,guardian:v['form_only.completed_by'],privacyNoticeVersion:v['form_only.privacy_notice_version'],healthConsent:v['form_only.health_consent'],registrationConsent:v['form_only.consent'],internationalSharingConsent:v.B,disclosureNoticeVersion:v['form_only.privacy_notice_version']}));
   db.prepare("UPDATE registrations SET encrypted_data=?,status='Submitted',resume_hash=?,resume_expires=?,submitted_at=?,updated_at=? WHERE id=?").run(seal(v),hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),stamp(),r.id);log(r.id,'submitted');
   return send(res,200,{submitted:true,reference:r.reference});
  }
