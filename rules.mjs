@@ -69,7 +69,7 @@ export function visible(col,v){
  if(col==='CE'||col==='CF')return true;
  if(col==='CG')return v['form_only.nationality_changed']==='Yes';
  if(col==='CH')return v['form_only.additional_nationalities']==='Yes';
- if(col==='CN'||['CO','CP','CQ','CR','CS','CT'].includes(col))return v.CL==='I am a student'||v['form_only.has_employer']==='Yes';
+ if(['CN','CO','CP','CQ','CR','CS','CT'].includes(col))return v.CM==='Yes';
 
  if(col==='BX')return v.BW?.toLowerCase().includes('other');
  if(col==='CK')return String(v.CJ||'').startsWith('Other');
