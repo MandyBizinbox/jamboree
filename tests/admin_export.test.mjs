@@ -8,6 +8,9 @@ async function ready(){for(let n=0;n<80;n++){try{const [status]=await call('/api
 try{await ready();await test('named CMT login, protected export, configuration and preserved workbook',async()=>{
  let [n]=await call('/api/admin/list');assert.equal(n,401);
  let [l,login]=await call('/api/admin/login',{email:'owner@example.test',password:'SecureAdminPassword123!'});assert.equal(l,200);assert.equal(login.role,'owner');
+ let [smtpMissing,m]=await call('/api/admin/smtp');assert.equal(smtpMissing,200);assert.equal(m.smtp.configured,false);
+ let [smtpStatus,smtp]=await call('/api/admin/smtp',{host:'smtp.example.org',port:587,username:'wsj-registration',password:'synthetic-mail-test-password',fromEmail:'registration@example.org',fromName:'WSJ Registration'});assert.equal(smtpStatus,200);assert.equal(smtp.saved,true);
+ let [smtpRead,settings]=await call('/api/admin/smtp');assert.equal(smtpRead,200);assert.equal(settings.smtp.passwordConfigured,true);assert.equal(JSON.stringify(settings).includes('synthetic-mail-test-password'),false);
  let [p]=await call('/api/admin/troops',{troops:['Example Troop']});assert.equal(p,200);
  let [rosterUpload,recorded]=await call('/api/admin/roster',{records:[{name:'Synthetic Participant',identificationNumber:'9001015009004',role:'Youth Participants',troop:'Example Troop'}]});assert.equal(rosterUpload,200);assert.equal(recorded.imported,1);
  let [rosterBefore,before]=await call('/api/admin/roster');assert.equal(rosterBefore,200);assert.equal(before.records[0].status,'Outstanding');
