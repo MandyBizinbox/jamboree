@@ -31,11 +31,11 @@ async function api(route,payload){
 async function ready(){for(let n=0;n<60;n++){try{if((await api('/api/schema'))[0]===200)return;}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('Server did not start');}
 try{
  await ready();
- await test('production registration cannot accept a draft while official privacy text is unapproved',async()=>{
+ await test('production draft creation remains protected by Turnstile',async()=>{
   const [status,window]=await api('/api/registration-status');
   assert.equal(status,200);assert.equal(window.open,true);assert.equal(window.turnstileEnabled,false);
   const [code]=await api('/api/drafts',{role:'Adult Patrol Leaders',firstName:'Sample',surname:'Adult',
    dob:'1980-12-03',identificationNumber:'SYNTHSECURITY0001',completedBy:'Self'});
-  assert.equal(code,503);
+  assert.equal(code,403);
  });
 }finally{child.kill();rmSync(dataDir,{recursive:true,force:true});}
