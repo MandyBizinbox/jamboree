@@ -307,6 +307,38 @@ async function reviewRecord(ref){try{const r=await api('/api/admin/record',{refe
  $('#dashboard').onclick=dashboard;$('#saveRecord').onclick=async()=>{try{const patch={E:$('#patrol').value,CY:$('#entry').value};document.querySelectorAll('[data-travel]').forEach(el=>patch[el.dataset.travel]=el.value);await api('/api/admin/update',{reference:ref,values:patch});msg('Administrative changes saved');}catch(e){msg(e.message,true)}};
  if($('#issuecode'))$('#issuecode').onclick=async()=>{try{const j=await api('/api/admin/correction-code',{reference:ref});window.prompt('This code is shown once. Copy and share privately with participant:',`Reference: ${j.reference}\nCode: ${j.code}\nExpires: ${j.expires}`);msg('Correction code generated. Share it securely.');}catch(e){msg(e.message,true)}};$('#correction').onclick=()=>api('/api/admin/status',{reference:ref,status:'Needs correction'}).then(dashboard).catch(e=>msg(e.message,true));$('#approve').onclick=()=>api('/api/admin/status',{reference:ref,status:'Approved'}).then(dashboard).catch(e=>msg(e.message,true));
  }catch(e){msg(e.message,true)}}
-async function userManager(){try{const r=await api('/api/admin/users');app.innerHTML=`<div class="card"><button id="backadmin">← Dashboard</button><h2>CMT User Management</h2><p class="intro">Only the owner can create new accounts. Medical access is restricted to owner and medical roles; export to owner and exporter.</p><div class="table-scroll"><table class="matrix"><thead><tr><th>Email</th><th>Role</th><th>Active</th></tr></thead><tbody>${r.users.map(x=>`<tr><td>${esc(x.email)}</td><td>${esc(x.role)}</td><td>${x.active?'Yes':'No'}</td></tr>`).join('')}</tbody></table></div><h3>Create CMT User</h3><div class="field"><label>Email</label><input id="newemail" type="email"></div><div class="field"><label>Role</label><select id="newrole">${opts(['owner','reviewer','medical','exporter'])}</select></div><div class="field"><label>Temporary password (minimum 14 characters)</label><input id="newpass" type="password" autocomplete="new-password"></div><div class="actions"><button class="primary" id="addadmin">Create User</button></div></div>`;$('#backadmin').onclick=dashboard;$('#addadmin').onclick=async()=>{try{await api('/api/admin/users',{email:$('#newemail').value.trim(),role:$('#newrole').value,password:$('#newpass').value});msg('CMT user created');await userManager()}catch(e){msg(e.message,true)}};}catch(e){msg(e.message,true)}}
+async function userManager(){
+ try{
+  const result=await api('/api/admin/users');
+  app.innerHTML=`<div class="card"><button id="backadmin">← Dashboard</button>
+  <h2>CMT User Management</h2><p class="intro">Owner-only: create accounts, assign permissions, activate or deactivate, and reset passwords. The last active owner cannot be removed.</p>
+  <div class="table-scroll"><table class="matrix"><thead><tr><th>Email</th><th>Role</th><th>Active</th><th>New Password</th><th>Action</th></tr></thead><tbody>
+  ${result.users.map(u=>`<tr><td>${esc(u.email)}</td><td><select data-role="${u.id}">${['owner','reviewer','medical','exporter'].map(r=>`<option value="${r}" ${u.role===r?'selected':''}>${r}</option>`).join('')}</select></td><td><input type="checkbox" data-active="${u.id}" ${u.active?'checked':''}></td><td><input type="password" data-password="${u.id}" placeholder="Leave blank to keep existing" autocomplete="new-password"></td><td><button data-update-user="${u.id}">Save User</button></td></tr>`).join('')}
+  </tbody></table></div>
+  <h3>Create CMT User</h3>
+  <div class="field"><label>Email</label><input id="newemail" type="email"></div>
+  <div class="field"><label>Role</label><select id="newrole">${opts(['owner','reviewer','medical','exporter'])}</select></div>
+  <div class="field"><label>Temporary Password (14+ characters)</label><input id="newpass" type="password" autocomplete="new-password"></div>
+  <div class="actions"><button class="primary" id="addadmin">Create User</button></div>
+  </div>`;
+  $('#backadmin').onclick=dashboard;
+  document.querySelectorAll('[data-update-user]').forEach(button=>button.onclick=async()=>{
+   try{
+    const id=Number(button.dataset.updateUser);
+    const password=document.querySelector('[data-password="'+id+'"]').value;
+    const payload={id,role:document.querySelector('[data-role="'+id+'"]').value,active:document.querySelector('[data-active="'+id+'"]').checked};
+    if(password)payload.password=password;
+    await api('/api/admin/users/manage',payload);
+    await userManager();msg('CMT user updated; existing login sessions for that user were revoked.');
+   }catch(e){msg(e.message,true)}
+  });
+  $('#addadmin').onclick=async()=>{
+   try{
+    await api('/api/admin/users',{email:$('#newemail').value.trim(),role:$('#newrole').value,password:$('#newpass').value});
+    await userManager();msg('CMT user created');
+   }catch(e){msg(e.message,true)}
+  };
+ }catch(e){msg(e.message,true)}
+}
 async function formBuilder(){try{const r=await api('/api/admin/form-fields');const name=await api('/api/admin/me');app.innerHTML=`<div class="card"><button id="backadmin">← Dashboard</button><h2>Form Label Manager</h2><p class="intro">Edit only participant-facing labels. Original Excel columns, dropdown export identifiers, approved requirements and conditional logic cannot be changed here.</p><div class="field"><label>Filter field</label><input id="filter" placeholder="Search by label, column or section"></div><div id="editable"></div></div>`;$('#backadmin').onclick=dashboard;const draw=()=>{const q=$('#filter').value.toLowerCase();$('#editable').innerHTML=r.fields.filter(x=>`${x.section} ${x.column} ${x.label}`.toLowerCase().includes(q)).slice(0,60).map(f=>`<div class="field field-edit"><label>${esc(f.column)} · ${esc(f.section)}</label><div class="row"><input data-edit="${esc(f.column)}" value="${esc(f.label)}"><button data-save-label="${esc(f.column)}">Save Label</button></div><small>Source field: ${esc(f.original||'')}</small></div>`).join('');document.querySelectorAll('[data-save-label]').forEach(b=>b.onclick=async()=>{try{await api('/api/admin/form-fields',{column:b.dataset.saveLabel,label:document.querySelector(`[data-edit="${b.dataset.saveLabel}"]`).value});msg('Updated '+b.dataset.saveLabel+' display label');}catch(e){msg(e.message,true)}});};$('#filter').oninput=draw;draw();}catch(e){if(/login|required/i.test(e.message))loginPage();else msg(e.message,true)}}
 (async()=>{try{schema=await api('/api/schema');schema.countries=(await api('/api/countries')).countries;if(location.pathname==='/cmt/form-builder')await formBuilder();else if(location.pathname.startsWith('/cmt'))await dashboard();else startPage();}catch(e){msg(e.message,true)}})();
