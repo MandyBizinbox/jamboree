@@ -242,26 +242,42 @@ async function main(req,res){try{
   const d=await body(req);if(!Array.isArray(d.troops)||d.troops.length>100||d.troops.some(x=>typeof x!=='string'||!x.trim()||x.length>100))return deny(res,422,'Supply up to 100 approved troop names.');
   const names=[...new Set(d.troops.map(x=>x.trim()))];db.prepare("INSERT INTO portal_settings(setting_key,setting_value) VALUES ('troop_names',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").run(JSON.stringify(names));log(null,'troop_list_updated',String(names.length),adminSession(req)?.email||'');return send(res,200,{troops:names});
  }
+
  if(req.method==='GET'&&req.url==='/api/admin/roster'){
   if(!adminRole(req,['owner','reviewer']))return deny(res);
-  const records=db.prepare('SELECT e.identity_hash,e.encrypted_entry,r.reference,r.status FROM expected_participants e LEFT JOIN participant_identity pi ON pi.identity_hash=e.identity_hash LEFT JOIN registrations r ON r.id=pi.registration_id ORDER BY e.imported_at,e.identity_hash').all();
-  return send(res,200,{records:records.map(row=>{const d=unseal(row.encrypted_entry);return {name:d.name,role:d.role,troop:d.troop,maskedId:d.maskedId,status:row.status||'Outstanding',reference:row.reference||null};})});
+  const indexed=new Map(db.prepare('SELECT number_hash,registration_id FROM registration_numbers').all().map(x=>[x.number_hash,x.registration_id]));
+  const registry=new Map(db.prepare('SELECT id,reference,status FROM registrations').all().map(x=>[x.id,x]));
+  const identities=new Map(db.prepare('SELECT identity_hash,registration_id FROM participant_identity').all().map(x=>[x.identity_hash,x.registration_id]));
+  const records=db.prepare('SELECT identity_hash,encrypted_entry,imported_at FROM expected_participants ORDER BY imported_at,identity_hash').all();
+  return send(res,200,{records:records.map(row=>{
+   const v=unseal(row.encrypted_entry);
+   const id=v.identificationHash?identities.get(v.identificationHash):identities.get(row.identity_hash);
+   const num=v.jamboreeNumber?indexed.get(jamboreeHash(v.jamboreeNumber)):null;
+   const match=registry.get(id||num);
+   return {name:v.name,role:v.role,troop:v.troop,jamboreeNumber:v.jamboreeNumber||'',maskedId:v.maskedId||'Not supplied',status:match?.status||'Outstanding',reference:match?.reference||null,matchMethod:match?(id?'identity':'jamboree-number'):'unmatched'};
+  })});
  }
  if(req.method==='POST'&&req.url==='/api/admin/roster'){
   if(!adminRole(req,['owner','reviewer']))return deny(res);
-  const d=await body(req);if(!Array.isArray(d.records)||d.records.length<1||d.records.length>500)return deny(res,422,'Supply 1 to 500 expected participants per batch.');
+  const d=await body(req);
+  if(!Array.isArray(d.records)||d.records.length<1||d.records.length>500)return deny(res,422,'Import between 1 and 500 expected participants per batch.');
   const entries=[],seen=new Set();
   for(const item of d.records){
+   if(!item||typeof item!=='object'||Array.isArray(item))return deny(res,422,'Invalid roster row');
    const id=normalizedId(item.identificationNumber),name=String(item.name||'').trim(),role=String(item.role||'Youth Participants').trim(),troop=String(item.troop||'').trim();
-   if((id.length>0&&id.length<6)||id.length>30||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster record requires a name, valid role and optionally an ID or passport number.');
-   const digest=id?identityHash(id):crypto.createHmac('sha256',IDENTITY_KEY).update('name-only:'+name.toUpperCase().replace(/\s+/g,' ')+':'+role+':'+troop).digest('hex');
-   if(seen.has(digest))return deny(res,422,'Duplicate expected participant detected within uploaded roster.');seen.add(digest);
-   entries.push({digest,name,role,troop,maskedId:id?'***'+id.slice(-4):'Not supplied',matchMethod:id?'identity':'name-only'});
+   const number=normalizeJamboreeNumber(item.jamboreeNumber);
+   if((id&&!/^\d{13}$/.test(id))||!validJamboreeNumber(number)||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster row needs a participant name, valid role, and optional 13-digit ID and Jamboree Number.');
+   const digest=id?identityHash(id):number?jamboreeHash(number):crypto.createHmac('sha256',IDENTITY_KEY).update('name-only:'+name.toUpperCase().replace(/\s+/g,' ')+':'+role+':'+troop).digest('hex');
+   if(seen.has(digest))return deny(res,422,'Duplicate roster identity or number within this import.');seen.add(digest);
+   entries.push({digest,name,role,troop,jamboreeNumber:number,identificationHash:id?identityHash(id):'',maskedId:id?'***'+id.slice(-4):'Not supplied',matchMethod:id?'identity':number?'jamboree-number':'name-only'});
   }
   db.exec('BEGIN IMMEDIATE');
-  try{for(const e of entries)db.prepare('INSERT INTO expected_participants(identity_hash,encrypted_entry,imported_at) VALUES (?,?,?) ON CONFLICT(identity_hash) DO UPDATE SET encrypted_entry=excluded.encrypted_entry,imported_at=excluded.imported_at').run(e.digest,seal({name:e.name,role:e.role,troop:e.troop,maskedId:e.maskedId,matchMethod:e.matchMethod}),stamp());db.exec('COMMIT');}
-  catch(err){db.exec('ROLLBACK');throw err;}
-  log(null,'roster_batch_imported',String(entries.length),adminSession(req)?.email||'');return send(res,200,{imported:entries.length});
+  try{
+   for(const e of entries)db.prepare('INSERT INTO expected_participants(identity_hash,encrypted_entry,imported_at) VALUES (?,?,?) ON CONFLICT(identity_hash) DO UPDATE SET encrypted_entry=excluded.encrypted_entry,imported_at=excluded.imported_at').run(e.digest,seal({name:e.name,role:e.role,troop:e.troop,jamboreeNumber:e.jamboreeNumber,identificationHash:e.identificationHash,maskedId:e.maskedId,matchMethod:e.matchMethod}),stamp());
+   db.exec('COMMIT');
+  }catch(err){db.exec('ROLLBACK');throw err;}
+  log(null,'roster_batch_imported',String(entries.length),adminSession(req)?.email||'');
+  return send(res,200,{imported:entries.length});
  }
  if(req.method==='GET'&&req.url==='/api/admin/patrols')return send(res,200,{patrols:activePatrols()});
  if(req.method==='POST'&&req.url==='/api/admin/patrols'){if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);if(!roles.includes(dat.role)||!Array.isArray(dat.names)||dat.names.length>100||!dat.names.every(x=>typeof x==='string'&&x.trim().length>0&&x.length<100))return deny(res,422,'Invalid role or patrol list');const p=activePatrols();p[dat.role]=[...new Set(dat.names.map(x=>x.trim()))];savePatrols(p);log(null,'patrols_updated',dat.role,adminSession(req)?.email||'');return send(res,200,{patrols:p});}
