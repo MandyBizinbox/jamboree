@@ -67,7 +67,7 @@ function cleanValues(input,original={}){
   if(field==='__proto__'||field==='constructor'||field==='prototype'||(!fieldMap[field]&&!field.startsWith('form_only.'))||(field.startsWith('form_only.')&&!allowedFormOnly.has(field.slice(10))) ){const error=new Error('Unrecognized field');error.status=422;throw error;}
   const valid=typeof value==='string'&&value.length<=3000 || typeof value==='boolean'&&field.startsWith('form_only.');
   if(!valid){const error=new Error('Unsupported answer type or size');error.status=422;throw error;}
-  if(immutableFromPublic.has(field)){if(value!==original[field]){const error=new Error('Protected field cannot be changed');error.status=422;throw error;}continue;}
+  if(immutableFromPublic.has(field)){const expected={C:'South Africa',D:'Scouts South Africa',AB:'No',BH:''};if(value!==original[field]&&value!==expected[field]){const error=new Error('Protected field cannot be changed');error.status=422;throw error;}continue;}
   out[field]=value;
  }
  return out;
