@@ -26,5 +26,5 @@ test('JAM-09: normalizing never silently consents to Polish agreement',()=>{
  assert.notEqual(v.B,'Yes');
  const issues=validateAll(v);
  assert.ok(issues.some(t=>t.includes('GDPR agreement')));
- assert.ok(issues.some(t=>t.includes('health')));
+ assert.ok(issues.some(t=>t.includes('medical')));
 });
