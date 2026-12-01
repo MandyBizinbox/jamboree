@@ -152,7 +152,7 @@ export function normalize(raw){const v={...raw};
 }
 export function validateSection(v,index){const section=publicSections[index];if(!section)return ['Invalid section'];let errors=[];
 
- for(const q of section.questions){const c=q.excel_column;if(!fieldMap[c]||!visible(c,v))continue;if(required(c,v)&&!String(v[c]||'').trim())errors.push(`${clientOverrides[c]||q.display_question||q.question} is required`);if(v[c]&&options(c)&&!options(c).includes(v[c]))errors.push(`${c}: invalid selection`);}
+ for(const q of section.questions){const c=q.excel_column;if(!fieldMap[c]||!visible(c,v))continue;if(required(c,v)&&!String(v[c]||'').trim())errors.push(`${clientOverrides[c]||q.display_question||q.question} is required`);if(v[c]&&options(c)&&!options(c).includes(v[c])){const label=clientOverrides[c]||q.display_question||q.question||'This field';errors.push(c==='R'?'Nationality: Please select a valid country from the suggestions (for example, “South Africa” rather than “South African”).':`${label}: Please choose a valid option from the list.`);}}
  if(section.section.startsWith('02.')){
   for(const [key,label] of [['L',"Mother's Birth Surname (Maiden Name)"],['form_only.mother_current_surname',"Mother's Current Surname"],['form_only.father_surname',"Father's Surname"]]){
    if(typeof v[key]!=='string'||!v[key].trim())errors.push(label+' is required');
