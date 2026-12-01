@@ -4,27 +4,21 @@ const EMAIL=/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0
 export function validRecoveryEmail(value){
  return typeof value==='string'&&value.length<=254&&EMAIL.test(value)&&!/[\r\n]/.test(value);
 }
-export function validateSesSettings(data){
- if(!data||typeof data!=='object')throw Error('Amazon SES settings required');
- const region=String(data.region||'').trim().toLowerCase();
- const accessKeyId=String(data.accessKeyId||'').trim();
- const secretAccessKey=String(data.secretAccessKey||'');
- const fromEmail=String(data.fromEmail||'').trim().toLowerCase();
- const fromName=String(data.fromName||'Scouts SA Jamboree').trim();
- if(!/^(?:us|eu|af|ap|sa|ca|me|il|mx|cn)-(?:[a-z]+-)+\d$/.test(region))throw Error('Enter a valid AWS SES Region (for example, eu-west-1 or af-south-1)');
- if(!/^[A-Z0-9]{16,128}$/.test(accessKeyId))throw Error('Enter an AWS IAM Access Key ID, not an SES SMTP username');
- if(secretAccessKey.length<20||secretAccessKey.length>128||/[\r\n]/.test(secretAccessKey))throw Error('Enter a valid AWS IAM Secret Access Key, not an SES SMTP password');
- if(!validRecoveryEmail(fromEmail)||fromName.length<2||fromName.length>100||/[\r\n]/.test(fromName))throw Error('Enter a valid sender name and verified email address');
- return {region,accessKeyId,secretAccessKey,fromEmail,fromName};
-}
-export function safeSesSettings(settings){
- if(!settings)return {configured:false,secretConfigured:false,accessKeyConfigured:false};
- return {
-  configured:!!(settings.region&&settings.accessKeyId&&settings.secretAccessKey&&settings.fromEmail),
-  region:settings.region,fromEmail:settings.fromEmail,fromName:settings.fromName,
-  accessKeyConfigured:!!settings.accessKeyId,secretConfigured:!!settings.secretAccessKey,
-  accessKeyHint:settings.accessKeyId?'••••'+settings.accessKeyId.slice(-4):''
+// Configuration comes exclusively from John’s private runtime environment, never the CMT database.
+// AWS SES SMTP credentials are NOT accepted here; these are AWS API IAM credentials.
+export function sesSettingsFromEnv(env=process.env){
+ const data={
+  region:String(env.SES_AWS_REGION||env.AWS_REGION||env.AWS_DEFAULT_REGION||'').trim().toLowerCase(),
+  accessKeyId:String(env.SES_AWS_ACCESS_KEY||'').trim(),
+  secretAccessKey:String(env.SES_AWS_SECRET_ACCESS_KEY||''),
+  fromEmail:String(env.MAIL_FROM_ADDRESS||'').trim().toLowerCase(),
+  fromName:String(env.MAIL_FROM_NAME||'').trim()
  };
+ if(!/^(?:us|eu|af|ap|sa|ca|me|il|mx|cn)-(?:[a-z]+-)+\\d$/.test(data.region))return null;
+ if(!/^[A-Z0-9]{16,128}$/.test(data.accessKeyId))return null;
+ if(data.secretAccessKey.length<20||data.secretAccessKey.length>128||/[\\r\\n]/.test(data.secretAccessKey))return null;
+ if(!validRecoveryEmail(data.fromEmail)||!data.fromName||data.fromName.length>100||/[\\r\\n]/.test(data.fromName))return null;
+ return data;
 }
 export async function sendSesEmail(settings,to,subject,text){
  if(!validRecoveryEmail(to))throw Error('Invalid recipient email address');
@@ -34,7 +28,6 @@ export async function sendSesEmail(settings,to,subject,text){
   region:settings.region,
   credentials:{accessKeyId:settings.accessKeyId,secretAccessKey:settings.secretAccessKey},
   maxAttempts:1,
-  requestHandler:undefined
  });
  try{
   const output=await client.send(new SendEmailCommand({
