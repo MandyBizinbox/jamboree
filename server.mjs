@@ -32,7 +32,14 @@ function registrationOpen(){const n=Date.now();return (!openAt||n>=Date.parse(op
 const noticeApproved=process.env.PRIVACY_NOTICE_APPROVED==='yes';
 const gdprUrl=process.env.POLAND_GDPR_AGREEMENT_URL||'';
 const gdprApproved=process.env.POLAND_GDPR_AGREEMENT_APPROVED==='yes'&&/^https:\/\//.test(gdprUrl);
-const privacyReady=noticeApproved&&gdprApproved;
+const privacyNoticePath=path.join(root,'public','privacy.html');
+const privacyNoticeHtml=fs.readFileSync(privacyNoticePath,'utf8');
+const approvedPrivacyHash=process.env.APPROVED_PRIVACY_NOTICE_SHA256||'';
+const noticeMatchesApproval=/^[a-f0-9]{64}$/i.test(approvedPrivacyHash)&&
+ crypto.createHash('sha256').update(privacyNoticeHtml).digest('hex')===approvedPrivacyHash&&
+ !privacyNoticeHtml.includes('Draft version')&&
+ !privacyNoticeHtml.includes('Required information before publication');
+const privacyReady=noticeApproved&&gdprApproved&&noticeMatchesApproval;
 const turnstileSiteKey=process.env.TURNSTILE_SITE_KEY||'';
 const turnstileSecret=process.env.TURNSTILE_SECRET_KEY||'';
 if(Boolean(turnstileSiteKey)!==Boolean(turnstileSecret))throw Error('Set both Turnstile keys or neither');
