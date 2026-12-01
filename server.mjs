@@ -372,7 +372,7 @@ async function main(req,res){try{
    exportVerified:process.env.EXPORT_VERIFIED==='yes',fields:mapping,
    warning:'Jamboree Number is a local matching field and has no distinct Poland column. Importer acceptance of dropdown keys must be confirmed by Poland.'});
  }
- if(req.method==='GET'&&req.url==='/api/admin/export/check')return send(res,200,{columns:197,template:'Template 26th WSJ Data.xlsx',mappingMode:process.env.EXPORT_DROPDOWN_MODE||'unconfirmed',productionReady:process.env.EXPORT_VERIFIED==='yes',warning:'Poland importer UUID-vs-label semantics and health/accessibility column values require authority verification.'});
+ if(req.method==='GET'&&req.url==='/api/admin/export/check')return send(res,200,{columns:197,template:'Template 26th WSJ Data.xlsx',mappingMode:process.env.EXPORT_DROPDOWN_MODE||'unconfirmed',productionReady:process.env.EXPORT_VERIFIED==='yes',warning:'Poland importer UUID-vs-label semantics and health/accessibility column values require authority verification.',lastBatch:db.prepare('SELECT id,created_at,confirmed_at FROM export_batches ORDER BY id DESC LIMIT 1').get()||null});
  if(req.method==='POST'&&req.url==='/api/admin/export/preview'){if(!adminRole(req,['owner','exporter']))return deny(res);const rows=db.prepare("SELECT encrypted_data FROM registrations WHERE status IN ('Submitted','Approved','Exported') ORDER BY id").all();if(!rows.length)return deny(res,422,'No submitted registrations to preview');const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','TEST PREVIEW ONLY: importer format unverified');log(null,'export_preview',String(rows.length),adminSession(req)?.email||'');res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=WSJ-UNVERIFIED-PREVIEW.xlsx','Cache-Control':'no-store','X-Export-Status':'UNVERIFIED'});return res.end(buffer);}
  if(req.method==='POST'&&req.url==='/api/admin/export'){
   if(!adminRole(req,['owner','exporter']))return deny(res);
@@ -416,7 +416,7 @@ async function main(req,res){try{
    db.exec('COMMIT');
    log(null,'export_confirmed','Batch '+batchId+', '+snapshot.length+' participants',actor);
    return send(res,200,{confirmed:true,batchId,participants:snapshot.length,sha256:batch.sha256});
-  }catch(e){if(db.inTransaction)db.exec('ROLLBACK');throw e;}
+  }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
  }
 
  return deny(res,404,'Unknown API endpoint');
