@@ -55,14 +55,15 @@ async function body(req){
  if(!result||Array.isArray(result)||typeof result!=='object'){const error=new Error('JSON object required');error.status=400;throw error;}return result;
 }
 const allowedFormOnly=new Set(['completed_by','troop_name','mother_current_surname','father_surname','guardian_address_reuse','guardian_authority','guardian_language_other','emergency_reuse','emergency_address_reuse','native_language_other','previous_jamboree','nationality_changed','additional_nationalities','has_employer','regular_medication','healthcare_beliefs_explanation','mobility_needs_screen','disability_screen','language_french','language_spanish','language_arabic','consent','health_consent','privacy_notice_version','consent_name','consent_at','gdpr_consent']);
-const immutableFromPublic=new Set(['A','B','C','D','E','AB','BH','CY',...columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1),'form_only.troop_name','form_only.completed_by','form_only.consent_at']);
-function cleanValues(input){
+const immutableFromPublic=new Set(['A','C','D','E','AB','BH','CY',...columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1),'form_only.troop_name','form_only.completed_by','form_only.consent_at']);
+function cleanValues(input,original={}){
  if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length>270){const error=new Error('Invalid answers');error.status=422;throw error;}
  const out=Object.create(null);
  for(const [field,value] of Object.entries(input)){
-  if(field==='__proto__'||field==='constructor'||field==='prototype'||(!fieldMap[field]&&!field.startsWith('form_only.'))||(field.startsWith('form_only.')&&!allowedFormOnly.has(field.slice(10)))||immutableFromPublic.has(field)){const error=new Error('Unrecognized or protected field');error.status=422;throw error;}
+  if(field==='__proto__'||field==='constructor'||field==='prototype'||(!fieldMap[field]&&!field.startsWith('form_only.'))||(field.startsWith('form_only.')&&!allowedFormOnly.has(field.slice(10))) ){const error=new Error('Unrecognized field');error.status=422;throw error;}
   const valid=typeof value==='string'&&value.length<=3000 || typeof value==='boolean'&&field.startsWith('form_only.');
   if(!valid){const error=new Error('Unsupported answer type or size');error.status=422;throw error;}
+  if(immutableFromPublic.has(field)){if(value!==original[field]){const error=new Error('Protected field cannot be changed');error.status=422;throw error;}continue;}
   out[field]=value;
  }
  return out;
@@ -148,7 +149,7 @@ async function main(req,res){try{
   if(actionLimited(req,'save',60,900000))return deny(res,429,'Too many draft changes. Please wait before continuing.');
   const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired draft credential');
   if(!registrationOpen()&&r.status!=='Needs correction')return deny(res,403,'Public registration is closed; request CMT authorisation for corrections.');
-  const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{})});if(!fieldMap.A.options.some(o=>o.label===v.A))return deny(res,422,'Missing role');
+  const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{},original)});if(!fieldMap.A.options.some(o=>o.label===v.A))return deny(res,422,'Missing role');
   if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant ID is locked after registration creation; contact CMT to correct it.');
   if(v.A!==original.A)return deny(res,422,'Registration role cannot be changed after creation; contact CMT.');
   if(v.A==='Youth Participants'&&!activeTroops().includes(v['form_only.troop_name'])&&v['form_only.troop_name']!==original['form_only.troop_name'])return deny(res,422,'Select an approved troop.');
@@ -158,12 +159,12 @@ async function main(req,res){try{
   db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(v),stamp(),r.id);log(r.id,'saved',String(dat.section??''));
   return send(res,200,{saved:true,values:v});
  }
- if(req.method==='POST'&&req.url==='/api/drafts/check'){if(actionLimited(req,'check',40,900000))return deny(res,429,'Too many validation attempts. Retry later.');const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid draft credentials');const v=normalize({...unseal(r.encrypted_data),...cleanValues(dat.values||{})});return send(res,200,{issues:validateAll(v),sectionCount:publicSchema.length});}
+ if(req.method==='POST'&&req.url==='/api/drafts/check'){if(actionLimited(req,'check',40,900000))return deny(res,429,'Too many validation attempts. Retry later.');const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid draft credentials');const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{},original)});return send(res,200,{issues:validateAll(v),sectionCount:publicSchema.length});}
  if(req.method==='POST'&&req.url==='/api/drafts/submit'){
   if(actionLimited(req,'submit',15,3600000))return deny(res,429,'Too many submission attempts; retry later.');
   const dat=await body(req);if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
   if(!registrationOpen()&&r.status!=='Needs correction')return deny(res,403,'Public registration has closed; only CMT-authorised corrections remain available.');
-  const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{})});
+  const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{},original)});
   if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant identity cannot change after creation. Contact CMT.');
   if(v.A!==original.A)return deny(res,422,'Registration role cannot be changed after creation; contact CMT.');
   if(v.A==='Youth Participants'&&!activeTroops().includes(v['form_only.troop_name'])&&v['form_only.troop_name']!==original['form_only.troop_name'])return deny(res,422,'Select an approved troop.');
