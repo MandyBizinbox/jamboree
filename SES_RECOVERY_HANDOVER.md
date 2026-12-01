@@ -40,19 +40,29 @@ npm install --omit=dev --no-audit --no-fund
 
 ## Applicant workflow
 
-After creating a draft, the applicant sees a reference and a private
-recovery code. They may confirm their own recovery email address and choose
-**Email My Recovery Details**. This calls the Amazon SES API from the server.
-Only the reference, recovery code, expiry and registration URL are emailed.
-No South African ID, health details or form answers appear in the email.
+When the draft is created, the applicant sees a simple **Email your registration
+link** screen with their email and confirmation fields. They no longer see a
+registration reference and private code by default.
 
-The recovery code is stored only as a hash in SQLite. Sending requires the
-correct reference and recovery code, matching email confirmation, and a rate
-limit. Once the code is emailed, the address cannot be changed through the
-public route. If SES is unconfigured or rejects the message, the applicant
-can copy the on-screen reference/code and proceed.
+After Amazon SES accepts delivery, the applicant can continue working on their
+registration. The email contains a **private resume URL** with the reference
+and recovery code encoded in the URL fragment, plus the 30-day expiry.
+On opening the link, the browser immediately removes that fragment from the
+address bar, pre-fills the saved-draft recovery fields, and asks the applicant
+to complete Turnstile and select **Continue My Registration**. The server still
+verifies the recovery reference, hashed code, expiry, draft status, and
+Cloudflare Turnstile before exposing personal information.
 
-Amazon SES returning a message ID means it **accepted** a message, not
+Because a resume link is a bearer credential, recipients must not forward it.
+No identity, health, or registration answers are included in the email.
+Email delivery is one-time and the recipient cannot be redirected afterward.
+
+If sending fails, the screen offers the original manual reference and private
+recovery code **as an exception only**, so an applicant can still save the
+credentials and continue. A missing or failing email provider must not trap
+an applicant in an inaccessible draft.
+
+Amazon SES returning a message ID means it **accepted** the message, not
 that it reached the inbox. Check SES sandbox restrictions, verified recipient
 requirements (if sandboxed), SPF/DKIM/DMARC, delivery events, mailbox and spam.
 
