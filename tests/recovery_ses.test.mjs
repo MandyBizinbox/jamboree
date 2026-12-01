@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sesSettingsFromEnv,validRecoveryEmail,recoveryMessage} from '../ses.mjs';
+import {sesSettingsFromEnv,validRecoveryEmail,recoveryMessage,resumeUrl} from '../ses.mjs';
 
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
@@ -29,13 +29,30 @@ test('SES API configuration reads private environment variables only',()=>{
  assert.equal(sesSettingsFromEnv({...env,SES_AWS_REGION:undefined,AWS_REGION:'eu-west-1'}).region,'eu-west-1');
  assert.equal(sesSettingsFromEnv({}),null);
 });
-test('recovery email is strictly validated and contains only reference and private recovery code',()=>{
+test('recovery email contains a private working resume link, not visible separate credentials',()=>{
  assert.equal(validRecoveryEmail('parent@example.org'),true);
  assert.equal(validRecoveryEmail('invalid\ncc@example.org'),false);
- const content=recoveryMessage('WSJ-TESTREF','example-code','2099-01-01T00:00:00.000Z');
- assert.match(content,/WSJ-TESTREF/);
- assert.match(content,/example-code/);
- assert.doesNotMatch(content,/medical history|national identity number/i);
+ const reference='WSJ-C7D9C40D3BA602',code='0Fn4hg4Sirghkc2nlUT5SmCLeZF-kPPFfFPHWmbLwWM';
+ const link=resumeUrl(reference,code,'https://wsj26.scouts.org.za/register');
+ assert.equal(link,'https://wsj26.scouts.org.za/register#resume='+reference+'.'+code);
+ const content=recoveryMessage(reference,code,'2099-01-01T00:00:00.000Z','https://wsj26.scouts.org.za/register');
+ assert.match(content,/Open your secure link to resume your registration:/);
+ assert.ok(content.includes(link));
+ assert.doesNotMatch(content,/Registration reference:|Private recovery code:|medical history|national identity number/i);
+ assert.throws(()=>resumeUrl(reference,code,'http://example.org/register'));
+ assert.throws(()=>resumeUrl(reference,code,'https://example.org/register?redirect=evil'));
+});
+test('new recovery screen emails private link without showing reference and code by default',()=>{
+ const start=app.indexOf('function showRecovery(){'),end=app.indexOf('async function renderReview(){',start);
+ const screen=app.slice(start,end);
+ const initial=screen.slice(0,screen.indexOf("$('#email-recovery').onclick"));
+ assert.match(initial,/Email your registration link/);
+ assert.match(initial,/Email My Resume Link/);
+ assert.doesNotMatch(initial,/\\$\\{esc\\(reference\\)\\}|\\$\\{esc\\(resumeCode\\)\\}/);
+ assert.match(screen,/recovery-fallback/);
+ assert.match(app,/const emailedResume=/);
+ assert.match(app,/history\\.replaceState/);
+ assert.match(app,/exec\\(emailedResume\\)/);
 });
 test('recovery code email route requires draft credentials, address confirmation and rate limiting',()=>{
  assert.match(server,/\/api\/drafts\/recovery-email/);
