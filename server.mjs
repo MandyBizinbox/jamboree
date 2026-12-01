@@ -10,6 +10,7 @@ import {columns,fieldMap,publicSchema,normalize,validateSection,validateAll,asse
 const root=path.dirname(fileURLToPath(import.meta.url));
 assertSchema();
 const PORT=Number(process.env.PORT||3000);const HOST=process.env.HOST||'127.0.0.1';
+const isProd=process.env.NODE_ENV!=='test';
 const DATA_DIR=process.env.DATA_DIR||path.join(root,'data');fs.mkdirSync(DATA_DIR,{recursive:true,mode:0o700});
 const db=new DatabaseSync(path.join(DATA_DIR,'wsj.sqlite'));
 const roles=fieldMap.A.options.map(o=>o.label);
@@ -24,8 +25,8 @@ const key=Buffer.from(secret,'hex');
 const IDENTITY_KEY=crypto.createHmac('sha256',key).update('wsj-participant-identity-v1').digest();
 const normalizedId=value=>String(value||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const identityHash=value=>crypto.createHmac('sha256',IDENTITY_KEY).update(normalizedId(value)).digest('hex');
-const openAt=process.env.REGISTRATION_OPEN_AT||(process.env.NODE_ENV==='production'?'2026-12-02T00:00:00+02:00':'');
-const closeAt=process.env.REGISTRATION_CLOSE_AT||(process.env.NODE_ENV==='production'?'2026-12-10T00:00:00+02:00':'');
+const openAt=process.env.REGISTRATION_OPEN_AT||(isProd?'2026-12-02T00:00:00+02:00':'');
+const closeAt=process.env.REGISTRATION_CLOSE_AT||(isProd?'2026-12-10T00:00:00+02:00':'');
 for(const dt of [openAt,closeAt])if(dt&&!Number.isFinite(Date.parse(dt)))throw Error('Invalid registration deadline. Include a +02:00 SAST offset.');
 function registrationOpen(){const n=Date.now();return (!openAt||n>=Date.parse(openAt))&&(!closeAt||n<Date.parse(closeAt));}
 const noticeApproved=process.env.PRIVACY_NOTICE_APPROVED==='yes';
@@ -43,8 +44,8 @@ function clientIp(req){
  return fromProxy&&/^[0-9a-fA-F:.]{3,45}$/.test(forwarded)?forwarded:peer;
 }
 async function verifyTurnstile(req,data){
- if(!turnstileSecret)return process.env.NODE_ENV!=='production';
- if(process.env.NODE_ENV==='production'&&!expectedTurnstileHostname)return false;
+ if(!turnstileSecret)return !isProd;
+ if(isProd&&!expectedTurnstileHostname)return false;
  const token=String(data?.turnstileToken||'');if(!token||token.length>2048)return false;
  try{
   const params=new URLSearchParams({secret:turnstileSecret,response:token,remoteip:clientIp(req)});
@@ -53,12 +54,13 @@ async function verifyTurnstile(req,data){
   return result.success===true&&result.action==='registration'&&(!expectedTurnstileHostname||result.hostname===expectedTurnstileHostname);
  }catch{return false;}
 }
-const adminPassword=process.env.CMT_ADMIN_PASSWORD||process.env.ADMIN_PASSWORD||'';if(adminPassword.length<14)throw Error('CMT_ADMIN_PASSWORD must contain at least 14 characters');
-const bootstrapEmail=(process.env.CMT_ADMIN_EMAIL||'cmt-staging@example.invalid').toLowerCase();if(process.env.NODE_ENV==='production' && bootstrapEmail.endsWith('@example.invalid'))throw Error('CMT_ADMIN_EMAIL must be explicitly set for production');
+const adminPassword=process.env.CMT_ADMIN_PASSWORD||process.env.ADMIN_PASSWORD||'';
+if(adminPassword.length<14||(isProd&&/REPLACE|EXAMPLE|CHANGE.ME|PASSWORD123/i.test(adminPassword)))throw Error('CMT_ADMIN_PASSWORD must be a non-placeholder password of 14+ characters');
+const bootstrapEmail=(process.env.CMT_ADMIN_EMAIL||'cmt-staging@example.invalid').toLowerCase();if(isProd && bootstrapEmail.endsWith('@example.invalid'))throw Error('CMT_ADMIN_EMAIL must be explicitly set for production');
 function passwordHash(pw,salt=crypto.randomBytes(16).toString('hex')){return `${salt}:${crypto.scryptSync(pw,salt,64).toString('hex')}`;}
 function passwordCheck(pw,encoded){try{const [salt,hex]=encoded.split(':');return safe(crypto.scryptSync(pw,salt,64).toString('hex'),hex);}catch{return false;}}
 if(!db.prepare('SELECT id FROM cmt_users LIMIT 1').get())db.prepare('INSERT INTO cmt_users(email,password_hash,role,created_at) VALUES (?,?,?,?)').run(bootstrapEmail,passwordHash(adminPassword),'owner',new Date().toISOString());
-const sessionSecret=process.env.SESSION_SECRET||'';if(sessionSecret.length<32)throw Error('SESSION_SECRET must contain at least 32 characters');
+const sessionSecret=process.env.SESSION_SECRET||'';if(sessionSecret.length<32||(isProd&&/REPLACE|EXAMPLE|CHANGE.ME/i.test(sessionSecret)))throw Error('SESSION_SECRET must contain 32+ non-placeholder characters');
 const log=(id,action,note='',actor='public_or_system')=>db.prepare('INSERT INTO audit(registration_id,action,timestamp,note,actor_email) VALUES (?,?,?,?,?)').run(id,action,new Date().toISOString(),note,actor);
 function seal(data){const iv=crypto.randomBytes(12);const cipher=crypto.createCipheriv('aes-256-gcm',key,iv);const enc=Buffer.concat([cipher.update(JSON.stringify(data),'utf8'),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),enc]).toString('base64');}
 function unseal(data){const b=Buffer.from(data,'base64');const cipher=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));cipher.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([cipher.update(b.subarray(28)),cipher.final()]).toString());}
@@ -115,7 +117,6 @@ function actionLimited(req,action,max,period){
  if(endpointAttempts.size>10000)for(const [k,v] of endpointAttempts)if(now-v.start>3600000)endpointAttempts.delete(k);
  return entry.count>max;
 }
-const isProd=process.env.NODE_ENV==='production';
 function checkOrigin(req){const origin=req.headers.origin;if(!origin)return true;const host=req.headers.host;try{return new URL(origin).host===host;}catch{return false;}}
 function credential(req,dat){return dat?.code || req.headers['x-resume-code'];}
 function cacheFile(res,name){const types={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};const ext=path.extname(name);const p=path.join(root,'public',name);if(!fs.existsSync(p)){res.writeHead(404);return res.end('Not found');}res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; base-uri 'none'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'});fs.createReadStream(p).pipe(res);}
