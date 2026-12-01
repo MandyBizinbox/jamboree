@@ -11,6 +11,9 @@ function sample(){const v={A:'International Service Team',F:'Synthetic',G:'Adult
 try{await ready();await test('complete public registration, locking and template-based private preview',async()=>{
  const v=sample();v.S='9001015009007';v.L='Synthetic Maiden';v['form_only.mother_current_surname']='Synthetic Mother';v['form_only.father_surname']='Synthetic Father';for(const col of ['Z','BN','DU'])if(v[col])v['form_only.confirm_email_'+col]=v[col];assert.deepEqual(validateAll(normalize(v)),[]);
  let [c,create]=await request('/api/drafts',{role:v.A,firstName:v.F,surname:v.G,dob:v.M,identificationNumber:'9001015009007',completedBy:'Self',privacyAcknowledged:true,privacyVersion:'2026-12-v1'});assert.equal(c,201);
+ let [badEmailAuth]=await request('/api/drafts/recovery-email',{reference:create.reference,code:'wrong',email:'applicant@example.org',confirmEmail:'applicant@example.org'});assert.equal(badEmailAuth,401);
+ let [invalidConfirmation]=await request('/api/drafts/recovery-email',{reference:create.reference,code:create.code,email:'applicant@example.org',confirmEmail:'somebody-else@example.org'});assert.equal(invalidConfirmation,422);
+ let [smtpNotConfigured]=await request('/api/drafts/recovery-email',{reference:create.reference,code:create.code,email:'applicant@example.org',confirmEmail:'applicant@example.org'});assert.equal(smtpNotConfigured,503);
  let [save]=await request('/api/drafts/save',{reference:create.reference,code:create.code,values:v,advance:false,section:0});assert.equal(save,200);
  let [check,r]=await request('/api/drafts/check',{reference:create.reference,code:create.code,values:v});assert.equal(check,200);assert.deepEqual(r.issues,[]);
  let [done,d]=await request('/api/drafts/submit',{reference:create.reference,code:create.code,values:v});assert.equal(done,200);assert.equal(d.submitted,true);
