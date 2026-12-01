@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+
+const root=path.dirname(fileURLToPath(new URL('../server.mjs',import.meta.url)));
+const server=readFileSync(path.join(root,'server.mjs'),'utf8');
+const app=readFileSync(path.join(root,'public/app.js'),'utf8');
+
+test('registration and CMT both support the Jamboree Number field',()=>{
+ assert.match(server,/form_only\.jamboree_number/);
+ assert.match(app,/id="jamboree-number"/);
+ assert.match(app,/id="jamboree-admin"/);
+});
+test('owner deletion is reference selected and demands typed confirmation',()=>{
+ assert.match(server,/\/api\/admin\/registrations\/delete/);
+ assert.match(server,/adminRole\(req,\['owner'\]\)/);
+ assert.match(server,/input\.confirm!=='DELETE '\+refs\.length\+' REGISTRATIONS'/);
+ assert.match(server,/deletion_audit/);
+});
+test('roster imports match only verified identity or Jamboree Number',()=>{
+ assert.match(server,/jamboreeHash\(v\.jamboreeNumber\)/);
+ assert.match(server,/matchMethod:match\?/);
+ assert.match(app,/parseRosterImport/);
+});
+test('CMT account management supports role, active flag and password reset',()=>{
+ assert.match(server,/\/api\/admin\/users\/manage/);
+ assert.match(server,/activeOwners<=1/);
+ assert.match(app,/data-update-user/);
+});
+test('activity comfort radios preserve original Poland dropdown options',()=>{
+ assert.match(app,/name="activity-\$\{q\.column\}"/);
+ assert.match(app,/> Comfortable<\/label>/);
+ assert.match(app,/> Not Comfortable<\/label>/);
+ assert.match(app,/value="\$\{esc\(affirmative\)\}"/);
+ assert.match(app,/value="\$\{esc\(negative\)\}"/);
+});
