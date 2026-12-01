@@ -25,7 +25,7 @@ test('SES API configuration reads John's private environment variables only',()=
  assert.equal(sesSettingsFromEnv({...env,SES_AWS_ACCESS_KEY:'SES SMTP user'}),null);
  assert.equal(sesSettingsFromEnv({...env,SES_AWS_SECRET_ACCESS_KEY:'short'}),null);
  assert.equal(sesSettingsFromEnv({...env,MAIL_FROM_ADDRESS:'not-an-email'}),null);
- assert.equal(sesSettingsFromEnv({...env,MAIL_FROM_NAME:'bad\\r\\nHeader: injected'}),null);
+ assert.equal(sesSettingsFromEnv({...env,MAIL_FROM_NAME:'bad\r\nHeader: injected'}),null);
  assert.equal(sesSettingsFromEnv({...env,SES_AWS_REGION:undefined,AWS_REGION:'eu-west-1'}).region,'eu-west-1');
  assert.equal(sesSettingsFromEnv({}),null);
 });
