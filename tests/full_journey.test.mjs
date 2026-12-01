@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {spawn,spawnSync} from 'node:child_process';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';import {fileURLToPath} from 'node:url';
 import {normalize,validateAll,visible,required,options,publicSections} from '../rules.mjs';
 const root=path.dirname(fileURLToPath(new URL('../server.mjs',import.meta.url)));const dir=fs.mkdtempSync(path.join(os.tmpdir(),'wsj-e2e-'));const port=39894;
-const child=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,NODE_ENV:'test',PORT:String(port),APP_ENCRYPTION_KEY:crypto.randomBytes(32).toString('hex'),SESSION_SECRET:crypto.randomBytes(32).toString('hex'),CMT_ADMIN_EMAIL:'owner@example.test',CMT_ADMIN_PASSWORD:'StrongAdminPassword123!',DATA_DIR:dir,EXPORT_DROPDOWN_MODE:'label',EXPORT_VERIFIED:'no'},stdio:'ignore'});
+const child=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,NODE_ENV:'test',PORT:String(port),APP_ENCRYPTION_KEY:crypto.randomBytes(32).toString('hex'),SESSION_SECRET:crypto.randomBytes(32).toString('hex'),CMT_ADMIN_EMAIL:'owner@example.test',CMT_ADMIN_PASSWORD:'StrongAdminPassword123!',DATA_DIR:dir,EXPORT_DROPDOWN_MODE:'label',EXPORT_VERIFIED:'yes'},stdio:'ignore'});
 let cookie='';
 async function request(url,dat){let res=await fetch(`http://127.0.0.1:${port}${url}`,{method:dat===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:dat===undefined?undefined:JSON.stringify(dat)});if(res.headers.get('set-cookie')?.startsWith('wsj_admin='))cookie=res.headers.get('set-cookie').split(';')[0];return [res.status,res.headers.get('content-type')?.includes('json')?await res.json():Buffer.from(await res.arrayBuffer())]}
 async function ready(){for(let i=0;i<50;i++){try{if((await request('/api/schema'))[0]===200)return;}catch{}await new Promise(r=>setTimeout(r,100))}throw Error('server startup');}
@@ -17,5 +17,12 @@ try{await ready();await test('complete public registration, locking and template
  assert.equal((await request('/api/drafts/resume',{reference:create.reference,code:create.code}))[0],401);
  let [admin]=await request('/api/admin/login',{email:'owner@example.test',password:'StrongAdminPassword123!'});assert.equal(admin,200);
  let [exportCode,blob]=await request('/api/admin/export/preview',{});assert.equal(exportCode,200);assert.equal(blob.subarray(0,2).toString(),'PK');assert.ok(blob.length>200000);
- let [prod]=await request('/api/admin/export',{});assert.equal(prod,409);
+ let [assign]=await request('/api/admin/update',{reference:create.reference,values:{E:'IST Team 1'}});assert.equal(assign,200);
+ let [approval]=await request('/api/admin/status',{reference:create.reference,status:'Approved'});assert.equal(approval,200);
+ let [prod,workbook]=await request('/api/admin/export',{});assert.equal(prod,200);assert.equal(workbook.subarray(0,2).toString(),'PK');
+ let [checkStatus,exportState]=await request('/api/admin/export/check');assert.equal(checkStatus,200);assert.ok(exportState.lastBatch?.id>0);
+ let [listStatus,afterDownload]=await request('/api/admin/list');assert.equal(listStatus,200);assert.equal(afterDownload.records[0].status,'Approved');
+ let [confirmStatus,confirmation]=await request('/api/admin/export/confirm',{batchId:exportState.lastBatch.id,confirm:'CONFIRM SENT TO POLAND'});assert.equal(confirmStatus,200);assert.equal(confirmation.participants,1);
+ let [doneListStatus,afterConfirm]=await request('/api/admin/list');assert.equal(doneListStatus,200);assert.equal(afterConfirm.records[0].status,'Exported');
+ let [repeat]=await request('/api/admin/export/confirm',{batchId:exportState.lastBatch.id,confirm:'CONFIRM SENT TO POLAND'});assert.equal(repeat,409);
  });}finally{child.kill();fs.rmSync(dir,{force:true,recursive:true});}
