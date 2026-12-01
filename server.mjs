@@ -218,7 +218,7 @@ async function main(req,res){try{
   if(!settings)return deny(res,503,'Email delivery is not configured. Copy your recovery details and continue.');
   // The recovery code is already known to this authenticated draft creator; it is never stored as plaintext.
   // Only the exact address they bind on this one-time screen may receive it.
-  try{await sendSmtpEmail(settings,address,'Your World Scout Jamboree registration recovery details',recoveryMessage(row.reference,data.code,row.resume_expires));}
+  try{await sendSmtpEmail(settings,address,'Your World Scout Jamboree registration recovery details',recoveryMessage(row.reference,data.code,row.resume_expires,/^https:\/\/[a-z0-9.-]+\/[a-z0-9/_-]+$/i.test(process.env.PUBLIC_REGISTRATION_URL||'')?process.env.PUBLIC_REGISTRATION_URL:'https://wsj.theforgeza.co.za/register'));}
   catch(e){log(row.id,'recovery_email_failed','SMTP delivery failed');return deny(res,502,'Email could not be delivered. Copy your recovery details and try again.');}
   db.prepare('INSERT INTO recovery_email(registration_id,encrypted_address,created_at,emailed_at) VALUES (?,?,?,?) ON CONFLICT(registration_id) DO UPDATE SET emailed_at=excluded.emailed_at').run(row.id,seal({email:address}),stamp(),stamp());
   log(row.id,'recovery_email_sent','Recipient stored encrypted');
