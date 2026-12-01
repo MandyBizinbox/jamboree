@@ -32,8 +32,8 @@ async function call(route,payload){
 async function ready(){for(let n=0;n<60;n++){try{if((await call('/api/registration-status'))[0]===200)return;}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('Server did not start');}
 try{
  await ready();
- await test('production launch window blocks registrations before opening while CMT remains available',async()=>{
-  const [st,window]=await call('/api/registration-status');assert.equal(st,200);assert.equal(window.open,false);
+ await test('registration has no opening date while CMT remains protected',async()=>{
+  const [st,window]=await call('/api/registration-status');assert.equal(st,200);assert.equal(window.open,true);assert.equal(window.opensAt,null);
   const [blocked]=await call('/api/drafts',{role:'Youth Participants'});assert.equal(blocked,403);
   const [unauthorized]=await call('/api/admin/roster');assert.equal(unauthorized,401);
   const [login]=await call('/api/admin/login',{email:'launch-test@example.test',password:'LaunchTestSecurePassword2026'});assert.equal(login,200);
