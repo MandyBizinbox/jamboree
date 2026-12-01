@@ -54,6 +54,16 @@ def render(source, rows, ordered_columns):
         data = data.replace('</sheetData>', extra+'</sheetData>',1)
     return data.encode('utf-8')
 
+def scrub_core_properties(contents):
+    """Replace template author names without changing unrelated workbook parts."""
+    data = contents.decode('utf-8')
+    for field in ('creator', 'lastModifiedBy'):
+        data = re.sub(r'(<(?:dc:creator|cp:lastModifiedBy)>).*?(</(?:dc:creator|cp:lastModifiedBy)>)',
+                      lambda m: m.group(1) + 'Scouts South Africa' + m.group(2),
+                      data, flags=re.S)
+    return data.encode('utf-8')
+
+
 def main():
     info = json.load(sys.stdin)
     cols = info['columns']
@@ -67,6 +77,8 @@ def main():
                 contents = zin.read(member.filename)
                 if member.filename == SHEET:
                     contents = render(contents, rows, cols)
+                elif member.filename == 'docProps/core.xml':
+                    contents = scrub_core_properties(contents)
                 zout.writestr(member, contents)
     sys.stdout.buffer.write(buf.getvalue())
 
