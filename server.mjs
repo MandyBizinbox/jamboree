@@ -378,7 +378,7 @@ async function main(req,res){try{
   const entries=[],seen=new Set();
   for(const item of d.records){
    if(!item||typeof item!=='object'||Array.isArray(item))return deny(res,422,'Invalid roster row');
-   const id=normalizedId(item.identificationNumber),name=String(item.name||'').trim(),role=String(item.role||'Youth Participants').trim(),troop=String(item.troop||'').trim();
+   const id=normalizedId(item.identificationNumber),name=String(item.name||'').trim(),roleInput=String(item.role||'Youth Participants').trim(),role=roleInput==='Troop Scouter / Assistant Troop Scouters'?'Adult Patrol Leaders':roleInput,troop=String(item.troop||'').trim();
    const number=normalizeJamboreeNumber(item.jamboreeNumber);
    if((id&&!/^\d{13}$/.test(id))||!validJamboreeNumber(number)||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster row needs a participant name, valid role, and optional 13-digit ID and Jamboree Number.');
    const digest=id?identityHash(id):number?jamboreeHash(number):crypto.createHmac('sha256',IDENTITY_KEY).update('name-only:'+name.toUpperCase().replace(/\s+/g,' ')+':'+role+':'+troop).digest('hex');
