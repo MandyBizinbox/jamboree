@@ -27,6 +27,10 @@ const openAt=process.env.REGISTRATION_OPEN_AT||(process.env.NODE_ENV==='producti
 const closeAt=process.env.REGISTRATION_CLOSE_AT||(process.env.NODE_ENV==='production'?'2026-12-10T00:00:00+02:00':'');
 for(const dt of [openAt,closeAt])if(dt&&!Number.isFinite(Date.parse(dt)))throw Error('Invalid registration deadline. Include a +02:00 SAST offset.');
 function registrationOpen(){const n=Date.now();return (!openAt||n>=Date.parse(openAt))&&(!closeAt||n<Date.parse(closeAt));}
+const noticeApproved=process.env.PRIVACY_NOTICE_APPROVED==='yes';
+const gdprUrl=process.env.POLAND_GDPR_AGREEMENT_URL||'';
+const gdprApproved=process.env.POLAND_GDPR_AGREEMENT_APPROVED==='yes'&&/^https:\/\//.test(gdprUrl);
+const privacyReady=noticeApproved&&gdprApproved;
 const turnstileSiteKey=process.env.TURNSTILE_SITE_KEY||'';
 const turnstileSecret=process.env.TURNSTILE_SECRET_KEY||'';
 if(Boolean(turnstileSiteKey)!==Boolean(turnstileSecret))throw Error('Set both Turnstile keys or neither');
@@ -117,22 +121,27 @@ async function exportXlsx(records){
  });
 }
 async function main(req,res){try{
- if(['GET','HEAD'].includes(req.method) && ['/', '/register','/cmt','/cmt/form-builder'].includes(req.url||''))return cacheFile(res,'index.html');
- if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(req.url||''))return cacheFile(res,req.url.slice(1));
+ const pathname=new URL(req.url||'/', 'http://localhost').pathname.replace(/\/+$/,'')||'/';
+ if(['GET','HEAD'].includes(req.method) && ['/', '/register','/cmt','/cmt/form-builder'].includes(pathname))return cacheFile(res,'index.html');
+ if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
+ if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
  if(!req.url.startsWith('/api/'))return deny(res,404,'Not found');
  if(throttle(req))return deny(res,429,'Too many requests; retry shortly');
  if(req.method!=='GET'&&!checkOrigin(req))return deny(res,403,'Request origin mismatch');
  if(req.method==='GET'&&req.url==='/api/countries')return send(res,200,{countries:fieldMap.Y.options.map(x=>x.label)});
  if(req.method==='GET'&&req.url==='/api/registration-status')return send(res,200,{open:registrationOpen(),opensAt:openAt,closesAt:closeAt,turnstileEnabled:!!turnstileSecret});
- if(req.method==='GET'&&req.url==='/api/schema'){const override=Object.fromEntries(db.prepare('SELECT column_id,label FROM field_overrides').all().map(x=>[x.column_id,x.label]));const sections=publicSchema.map(sec=>({...sec,questions:sec.questions.map(q=>({...q,label:override[q.column]||q.label,adminLabel:override[q.column]||null}))}));return send(res,200,{sections,roles,patrols:activePatrols(),minorReferenceDate:process.env.MINOR_REFERENCE_DATE||null,troops:activeTroops(),turnstileSiteKey,registrationOpen:registrationOpen(),registrationOpensAt:openAt,registrationClosesAt:closeAt});}
+ if(req.method==='GET'&&req.url==='/api/schema'){const override=Object.fromEntries(db.prepare('SELECT column_id,label FROM field_overrides').all().map(x=>[x.column_id,x.label]));const sections=publicSchema.map(sec=>({...sec,questions:sec.questions.map(q=>({...q,label:override[q.column]||q.label,adminLabel:override[q.column]||null}))}));return send(res,200,{sections,roles,patrols:activePatrols(),minorReferenceDate:process.env.MINOR_REFERENCE_DATE||null,troops:activeTroops(),registrationPrivacyReady:privacyReady,gdprAgreementUrl:gdprApproved?gdprUrl:'',turnstileSiteKey,registrationOpen:registrationOpen(),registrationOpensAt:openAt,registrationClosesAt:closeAt});}
  if(req.method==='POST'&&req.url==='/api/drafts'){
   if(!openForPublic(res))return;
+  if(isProd&&!privacyReady)return deny(res,503,'CMT approval of the privacy notice and Polish GDPR agreement is required before collecting registrations.');
   if(actionLimited(req,'create',5,3600000))return deny(res,429,'Too many new registration attempts; please try later.');
   const dat=await body(req);
   if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');
+  if(dat.privacyAcknowledged!==true||dat.privacyVersion!=='2026-12-v1')return deny(res,422,'Read and acknowledge the registration privacy notice before starting.');
+  if(!validCalendarDate(dat.dob)||dat.dob>'2027-07-30'||dat.dob<'1900-01-01')return deny(res,422,'Enter a valid participant date of birth.');
   if(dat.role==='Youth Participants'&&dat.completedBy!=='Parent / Legal Guardian')return deny(res,422,'Only parents or legal guardians may complete youth registration.');
   if(dat.role==='Youth Participants'&&(!dat.troop||!activeTroops().includes(dat.troop)))return deny(res,422,'Please select an approved troop. Contact CMT if your troop is not listed.');
-  if(normalizedId(dat.identificationNumber).length<6||normalizedId(dat.identificationNumber).length>30)return deny(res,422,'Enter a valid participant identification or passport number.');const values={A:dat.role||'',M:dat.dob||'',F:dat.firstName||'',G:dat.surname||'',Y:'South Africa',CB:'South Africa',BV:'South Africa',EB:'South Africa',BM:'South African',DT:'South African',AA:'+27',S:normalizedId(dat.identificationNumber),'form_only.completed_by':dat.completedBy||'','form_only.troop_name':dat.role==='Youth Participants'?dat.troop||'':''};if(!fieldMap.A.options.some(o=>o.label===values.A))return deny(res,422,'Choose a valid registration role');values.E='';
+  if(normalizedId(dat.identificationNumber).length<6||normalizedId(dat.identificationNumber).length>30)return deny(res,422,'Enter a valid participant identification or passport number.');const values={A:dat.role||'',M:dat.dob||'',F:dat.firstName||'',G:dat.surname||'',Y:'South Africa',CB:'South Africa',BV:'South Africa',EB:'South Africa',BM:'South African',DT:'South African',AA:'+27',S:normalizedId(dat.identificationNumber),'form_only.completed_by':dat.completedBy||'','form_only.privacy_notice_version':dat.privacyVersion,'form_only.troop_name':dat.role==='Youth Participants'?dat.troop||'':''};if(!fieldMap.A.options.some(o=>o.label===values.A))return deny(res,422,'Choose a valid registration role');values.E='';
   const reference=`WSJ-${crypto.randomBytes(7).toString('hex').toUpperCase()}`;const code=crypto.randomBytes(32).toString('base64url');const now=stamp();const expiry=new Date(Date.now()+30*86400000).toISOString();
   if(db.prepare('SELECT registration_id FROM participant_identity WHERE identity_hash=?').get(identityHash(values.S)))return deny(res,409,'A registration may already exist for this participant. Use recovery details or contact CMT.');
   const r=db.prepare('INSERT INTO registrations(reference,resume_hash,resume_expires,status,encrypted_data,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(reference,hash(code),expiry,'Draft',seal(values),now,now);
@@ -164,6 +173,7 @@ async function main(req,res){try{
   if(actionLimited(req,'submit',15,3600000))return deny(res,429,'Too many submission attempts; retry later.');
   const dat=await body(req);if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
   if(!registrationOpen()&&r.status!=='Needs correction')return deny(res,403,'Public registration has closed; only CMT-authorised corrections remain available.');
+  if(isProd&&!privacyReady)return deny(res,503,'Official consent documents are not yet approved.');
   const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{},original)});
   if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant identity cannot change after creation. Contact CMT.');
   if(v.A!==original.A)return deny(res,422,'Registration role cannot be changed after creation; contact CMT.');
