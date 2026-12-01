@@ -14,10 +14,10 @@ export function sesSettingsFromEnv(env=process.env){
   fromEmail:String(env.MAIL_FROM_ADDRESS||'').trim().toLowerCase(),
   fromName:String(env.MAIL_FROM_NAME||'').trim()
  };
- if(!/^(?:us|eu|af|ap|sa|ca|me|il|mx|cn)-(?:[a-z]+-)+\\d$/.test(data.region))return null;
+ if(!/^(?:us|eu|af|ap|sa|ca|me|il|mx|cn)-(?:[a-z]+-)+\d$/.test(data.region))return null;
  if(!/^[A-Z0-9]{16,128}$/.test(data.accessKeyId))return null;
- if(data.secretAccessKey.length<20||data.secretAccessKey.length>128||/[\\r\\n]/.test(data.secretAccessKey))return null;
- if(!validRecoveryEmail(data.fromEmail)||!data.fromName||data.fromName.length>100||/[\\r\\n]/.test(data.fromName))return null;
+ if(data.secretAccessKey.length<20||data.secretAccessKey.length>128||/[\r\n]/.test(data.secretAccessKey))return null;
+ if(!validRecoveryEmail(data.fromEmail)||!data.fromName||data.fromName.length>100||/[\r\n]/.test(data.fromName))return null;
  return data;
 }
 export async function sendSesEmail(settings,to,subject,text){
