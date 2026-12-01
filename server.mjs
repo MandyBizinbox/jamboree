@@ -25,10 +25,10 @@ const key=Buffer.from(secret,'hex');
 const IDENTITY_KEY=crypto.createHmac('sha256',key).update('wsj-participant-identity-v1').digest();
 const normalizedId=value=>String(value||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const identityHash=value=>crypto.createHmac('sha256',IDENTITY_KEY).update(normalizedId(value)).digest('hex');
-const openAt=process.env.REGISTRATION_OPEN_AT||(isProd?'2026-12-02T00:00:00+02:00':'');
+const openAt=null; // No opening-date restriction. The configured closing date still applies.
 const closeAt=process.env.REGISTRATION_CLOSE_AT||(isProd?'2026-12-10T00:00:00+02:00':'');
-for(const dt of [openAt,closeAt])if(dt&&!Number.isFinite(Date.parse(dt)))throw Error('Invalid registration deadline. Include a +02:00 SAST offset.');
-function registrationOpen(){const n=Date.now();return (!openAt||n>=Date.parse(openAt))&&(!closeAt||n<Date.parse(closeAt));}
+for(const dt of [closeAt])if(dt&&!Number.isFinite(Date.parse(dt)))throw Error('Invalid registration deadline. Include a +02:00 SAST offset.');
+function registrationOpen(){return !closeAt||Date.now()<Date.parse(closeAt);}
 const noticeApproved=process.env.PRIVACY_NOTICE_APPROVED==='yes';
 const gdprUrl=process.env.POLAND_GDPR_AGREEMENT_URL||'';
 const gdprApproved=process.env.POLAND_GDPR_AGREEMENT_APPROVED==='yes'&&/^https:\/\//.test(gdprUrl);
@@ -161,7 +161,6 @@ async function main(req,res){try{
  if(req.method==='GET'&&req.url==='/api/schema'){const override=Object.fromEntries(db.prepare('SELECT column_id,label FROM field_overrides').all().map(x=>[x.column_id,x.label]));const sections=publicSchema.map(sec=>({...sec,questions:sec.questions.map(q=>({...q,label:override[q.column]||q.label,adminLabel:override[q.column]||null}))}));return send(res,200,{sections,roles,patrols:activePatrols(),minorReferenceDate:process.env.MINOR_REFERENCE_DATE||null,troops:activeTroops(),registrationPrivacyReady:privacyReady,gdprAgreementUrl:gdprApproved?gdprUrl:'',turnstileSiteKey,registrationOpen:registrationOpen(),registrationOpensAt:openAt,registrationClosesAt:closeAt});}
  if(req.method==='POST'&&req.url==='/api/drafts'){
   if(!openForPublic(res))return;
-  if(isProd&&!privacyReady)return deny(res,503,'CMT approval of the privacy notice and Polish GDPR agreement is required before collecting registrations.');
   const dat=await body(req);
   if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');
   if(dat.privacyAcknowledged!==true||dat.privacyVersion!=='2026-12-v1')return deny(res,422,'Read and acknowledge the registration privacy notice before starting.');
