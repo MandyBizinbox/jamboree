@@ -6,7 +6,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {polishDateTimeFromSouthAfrica} from './timezone.mjs';
-import {columns,fieldMap,publicSchema,normalize,validateSection,validateAll,assertSchema} from './rules.mjs';
+import {columns,fieldMap,publicSchema,normalize,validateSection,validateAll,assertSchema,validEmail,validCalendarDate} from './rules.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 assertSchema();
 const PORT=Number(process.env.PORT||3000);const HOST=process.env.HOST||'127.0.0.1';
@@ -48,7 +48,25 @@ function hash(t){return crypto.createHash('sha256').update(t).digest('hex');}
 function safe(a,b){if(!a||!b)return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&crypto.timingSafeEqual(x,y);}
 function send(res,code,payload,headers={}){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});res.end(JSON.stringify(payload));}
 function deny(res,code=403,message='Access denied'){send(res,code,{error:message});}
-async function body(req){let raw='';for await(const c of req){raw+=c;if(raw.length>500000)throw Error('Payload too large');}return JSON.parse(raw||'{}');}
+async function body(req){
+ const chunks=[];let bytes=0;
+ for await(const chunk of req){bytes+=chunk.length;if(bytes>180000){const error=new Error('Request too large');error.status=413;throw error;}chunks.push(chunk);}
+ let result;try{result=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{const error=new Error('Malformed JSON');error.status=400;throw error;}
+ if(!result||Array.isArray(result)||typeof result!=='object'){const error=new Error('JSON object required');error.status=400;throw error;}return result;
+}
+const allowedFormOnly=new Set(['completed_by','troop_name','mother_current_surname','father_surname','guardian_address_reuse','guardian_authority','guardian_language_other','emergency_reuse','emergency_address_reuse','native_language_other','previous_jamboree','nationality_changed','additional_nationalities','has_employer','regular_medication','healthcare_beliefs_explanation','mobility_needs_screen','disability_screen','language_french','language_spanish','language_arabic','consent','health_consent','privacy_notice_version','consent_name','consent_at','gdpr_consent']);
+const immutableFromPublic=new Set(['A','B','C','D','E','AB','BH','CY',...columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1),'form_only.troop_name','form_only.completed_by','form_only.consent_at']);
+function cleanValues(input){
+ if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length>270){const error=new Error('Invalid answers');error.status=422;throw error;}
+ const out=Object.create(null);
+ for(const [field,value] of Object.entries(input)){
+  if(field==='__proto__'||field==='constructor'||field==='prototype'||(!fieldMap[field]&&!field.startsWith('form_only.'))||(field.startsWith('form_only.')&&!allowedFormOnly.has(field.slice(10)))||immutableFromPublic.has(field)){const error=new Error('Unrecognized or protected field');error.status=422;throw error;}
+  const valid=typeof value==='string'&&value.length<=3000 || typeof value==='boolean'&&field.startsWith('form_only.');
+  if(!valid){const error=new Error('Unsupported answer type or size');error.status=422;throw error;}
+  out[field]=value;
+ }
+ return out;
+}
 function getRow(ref){return db.prepare('SELECT * FROM registrations WHERE reference=?').get(ref);}
 function authorized(row,code){if(!row||!['Draft','Needs correction'].includes(row.status)||new Date(row.resume_expires)<new Date()||!code)return false;return safe(row.resume_hash,hash(code));}
 function stamp(){return new Date().toISOString();}
@@ -67,7 +85,7 @@ function adminCookie(req){return (req.headers.cookie||'').split(';').map(x=>x.tr
 function adminSession(req){const token=adminCookie(req);if(!token||token.length!==64)return null;const row=db.prepare('SELECT u.id,u.email,u.role,s.expires_at FROM cmt_sessions s JOIN cmt_users u ON s.user_id=u.id WHERE s.token_hash=? AND u.active=1').get(hash(token));return row&&row.expires_at>stamp()?row:null;}
 function adminValid(req){return Boolean(adminSession(req));}
 function adminRole(req,allowed){const user=adminSession(req);return user&&allowed.includes(user.role);}
-const medicalColumns=new Set(columns.slice(columns.indexOf('EC'),columns.indexOf('GO')+1));
+const medicalColumns=new Set([...columns.slice(columns.indexOf('EC'),columns.indexOf('GO')+1),'Q',...columns.slice(columns.indexOf('AW'),columns.indexOf('BC')+1)]);
 function redactRecord(data,privileged){if(privileged)return data;const copy={...data};for(const col of medicalColumns)delete copy[col];for(const k of Object.keys(copy))if(k.startsWith('form_only.')&&/healthcare|mobility|disability|medication/i.test(k))delete copy[k];return copy;}
 const attempts=new Map();function throttle(req){const proxyLoopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);const forwarded=String(req.headers['x-real-ip']||'');const ip=proxyLoopback&&/^[0-9a-fA-F:.]+$/.test(forwarded)?forwarded:(req.socket.remoteAddress||'unknown');const now=Date.now();const old=attempts.get(ip)||{count:0,ts:now};if(now-old.ts>60000){old.count=0;old.ts=now;}old.count++;attempts.set(ip,old);if(attempts.size>10000){for(const [k,v] of attempts)if(now-v.ts>60000)attempts.delete(k);}return old.count>90;}
 const endpointAttempts=new Map();
@@ -130,7 +148,7 @@ async function main(req,res){try{
   if(actionLimited(req,'save',60,900000))return deny(res,429,'Too many draft changes. Please wait before continuing.');
   const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired draft credential');
   if(!registrationOpen()&&r.status!=='Needs correction')return deny(res,403,'Public registration is closed; request CMT authorisation for corrections.');
-  const original=unseal(r.encrypted_data);const v=normalize({...original,...dat.values});if(!fieldMap.A.options.some(o=>o.label===v.A))return deny(res,422,'Missing role');
+  const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{})});if(!fieldMap.A.options.some(o=>o.label===v.A))return deny(res,422,'Missing role');
   if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant ID is locked after registration creation; contact CMT to correct it.');
   if(v.A!==original.A)return deny(res,422,'Registration role cannot be changed after creation; contact CMT.');
   if(v.A==='Youth Participants'&&!activeTroops().includes(v['form_only.troop_name'])&&v['form_only.troop_name']!==original['form_only.troop_name'])return deny(res,422,'Select an approved troop.');
@@ -140,12 +158,12 @@ async function main(req,res){try{
   db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(v),stamp(),r.id);log(r.id,'saved',String(dat.section??''));
   return send(res,200,{saved:true,values:v});
  }
- if(req.method==='POST'&&req.url==='/api/drafts/check'){if(actionLimited(req,'check',40,900000))return deny(res,429,'Too many validation attempts. Retry later.');const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid draft credentials');const v=normalize({...unseal(r.encrypted_data),...dat.values});return send(res,200,{issues:validateAll(v),sectionCount:publicSchema.length});}
+ if(req.method==='POST'&&req.url==='/api/drafts/check'){if(actionLimited(req,'check',40,900000))return deny(res,429,'Too many validation attempts. Retry later.');const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid draft credentials');const v=normalize({...unseal(r.encrypted_data),...cleanValues(dat.values||{})});return send(res,200,{issues:validateAll(v),sectionCount:publicSchema.length});}
  if(req.method==='POST'&&req.url==='/api/drafts/submit'){
   if(actionLimited(req,'submit',15,3600000))return deny(res,429,'Too many submission attempts; retry later.');
   const dat=await body(req);if(!await verifyTurnstile(dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid or expired credential');
   if(!registrationOpen()&&r.status!=='Needs correction')return deny(res,403,'Public registration has closed; only CMT-authorised corrections remain available.');
-  const original=unseal(r.encrypted_data);const v=normalize({...original,...dat.values});
+  const original=unseal(r.encrypted_data);const v=normalize({...original,...cleanValues(dat.values||{})});
   if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant identity cannot change after creation. Contact CMT.');
   if(v.A!==original.A)return deny(res,422,'Registration role cannot be changed after creation; contact CMT.');
   if(v.A==='Youth Participants'&&!activeTroops().includes(v['form_only.troop_name'])&&v['form_only.troop_name']!==original['form_only.troop_name'])return deny(res,422,'Select an approved troop.');
@@ -157,7 +175,7 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/login'){
   if(actionLimited(req,'admin_login',8,900000))return deny(res,429,'Too many login attempts; retry later.');
-  const dat=await body(req);const email=String(dat.email||bootstrapEmail).trim().toLowerCase();const user=db.prepare('SELECT * FROM cmt_users WHERE email=? AND active=1').get(email);if(!user||!passwordCheck(String(dat.password||''),user.password_hash))return deny(res,401,'Invalid credentials');
+  const dat=await body(req);const email=String(dat.email||'').trim().toLowerCase();const user=db.prepare('SELECT * FROM cmt_users WHERE email=? AND active=1').get(email);if(!user||!passwordCheck(String(dat.password||''),user.password_hash)){log(null,'cmt_login_failed','');return deny(res,401,'Invalid credentials');}
   const token=crypto.randomBytes(32).toString('hex'),expire=new Date(Date.now()+8*3600000).toISOString();db.prepare('INSERT INTO cmt_sessions(user_id,token_hash,expires_at) VALUES (?,?,?)').run(user.id,hash(token),expire);log(null,'cmt_login',email);return send(res,200,{ok:true,role:user.role,email:user.email},{'Set-Cookie':`wsj_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${isProd?'; Secure':''}`});
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
@@ -201,19 +219,19 @@ async function main(req,res){try{
   return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),role:v.A,created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
  }
  if(req.method==='POST'&&req.url==='/api/admin/record'){
-  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');return send(res,200,{reference:row.reference,status:row.status,values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
+  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
  }
  if(req.method==='POST'&&req.url==='/api/admin/update') {if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const travel=columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1);const allowed=['E','CY',...travel];const patch=Object.fromEntries(Object.entries(dat.values||{}).filter(([k,v])=>allowed.includes(k)&&typeof v==='string'&&v.length<200));const v={...unseal(r.encrypted_data),...patch};db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(v),stamp(),r.id);log(r.id,'admin_updated',Object.keys(patch).join(','));return send(res,200,{updated:true});}
- if(req.method==='POST'&&req.url==='/api/admin/correction-code'){if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r||r.status!=='Needs correction')return deny(res,422,'Record must have Needs correction status');const code=crypto.randomBytes(32).toString('base64url');const expiry=new Date(Date.now()+14*86400000).toISOString();db.prepare('UPDATE registrations SET resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(hash(code),expiry,stamp(),r.id);log(r.id,'correction_code_issued');return send(res,200,{reference:r.reference,code,expires:expiry,warning:'Share code securely with participant. Shown once only.'});}
- if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:[]};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'){const v=unseal(r.encrypted_data);if(!String(v.E||'').trim())return deny(res,422,'Assign a patrol/team before approving.');}db.prepare('UPDATE registrations SET status=?,updated_at=? WHERE id=?').run(dat.status,stamp(),r.id);log(r.id,'status_'+dat.status);return send(res,200,{status:dat.status});}
- if(req.method==='GET'&&req.url==='/api/admin/audit'){const rows=db.prepare('SELECT registration_id,action,timestamp,note FROM audit ORDER BY id DESC LIMIT 100').all();return send(res,200,{events:rows});}
+ if(req.method==='POST'&&req.url==='/api/admin/correction-code'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r||r.status!=='Needs correction')return deny(res,422,'Record must have Needs correction status');const code=crypto.randomBytes(32).toString('base64url');const expiry=new Date(Date.now()+14*86400000).toISOString();db.prepare('UPDATE registrations SET resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(hash(code),expiry,stamp(),r.id);log(r.id,'correction_code_issued');return send(res,200,{reference:r.reference,code,expires:expiry,warning:'Share code securely with participant. Shown once only.'});}
+ if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:[]};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'){const v=unseal(r.encrypted_data);if(!String(v.E||'').trim())return deny(res,422,'Assign a patrol/team before approving.');}db.prepare('UPDATE registrations SET status=?,updated_at=? WHERE id=?').run(dat.status,stamp(),r.id);log(r.id,'status_'+dat.status);return send(res,200,{status:dat.status});}
+ if(req.method==='GET'&&req.url==='/api/admin/audit'){if(!adminRole(req,['owner']))return deny(res);const rows=db.prepare('SELECT registration_id,action,timestamp,note FROM audit ORDER BY id DESC LIMIT 100').all();return send(res,200,{events:rows});}
  if(req.method==='GET'&&req.url==='/api/admin/export/check')return send(res,200,{columns:197,template:'Template 26th WSJ Data.xlsx',mappingMode:process.env.EXPORT_DROPDOWN_MODE||'unconfirmed',productionReady:process.env.EXPORT_VERIFIED==='yes',warning:'Poland importer UUID-vs-label semantics and health/accessibility column values require authority verification.'});
- if(req.method==='POST'&&req.url==='/api/admin/export/preview'){if(!adminRole(req,['owner','exporter']))return deny(res);const rows=db.prepare("SELECT encrypted_data FROM registrations WHERE status IN ('Submitted','Approved','Exported') ORDER BY id").all();if(!rows.length)return deny(res,422,'No submitted registrations to preview');const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','TEST PREVIEW ONLY: importer format unverified');res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=WSJ-UNVERIFIED-PREVIEW.xlsx','Cache-Control':'no-store','X-Export-Status':'UNVERIFIED'});return res.end(buffer);}
- if(req.method==='POST'&&req.url==='/api/admin/export'){if(!adminRole(req,['owner','exporter']))return deny(res);
+ if(req.method==='POST'&&req.url==='/api/admin/export/preview'){if(!adminRole(req,['owner']))return deny(res);const rows=db.prepare("SELECT encrypted_data FROM registrations WHERE status IN ('Submitted','Approved','Exported') ORDER BY id").all();if(!rows.length)return deny(res,422,'No submitted registrations to preview');const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','TEST PREVIEW ONLY: importer format unverified');res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=WSJ-UNVERIFIED-PREVIEW.xlsx','Cache-Control':'no-store','X-Export-Status':'UNVERIFIED'});return res.end(buffer);}
+ if(req.method==='POST'&&req.url==='/api/admin/export'){if(!adminRole(req,['owner']))return deny(res);
   const dat=await body(req);if(process.env.EXPORT_VERIFIED!=='yes')return deny(res,409,'Production XLSX export is blocked pending importer mapping verification. Set EXPORT_VERIFIED=yes only after a template round-trip test.');
   const rows=db.prepare("SELECT id,encrypted_data FROM registrations WHERE status='Approved' ORDER BY id").all();if(!rows.length)return deny(res,422,'No approved registrations');if(rows.some(r=>!String(unseal(r.encrypted_data).E||'').trim()))return deny(res,422,'At least one approved record is missing Patrol/Team ID');
   const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','verified production export');for(const row of rows){db.prepare("UPDATE registrations SET status='Exported',updated_at=? WHERE id=?").run(stamp(),row.id);log(row.id,'exported');}res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="WSJ-Poland-Import.xlsx"','Cache-Control':'no-store'});return res.end(buffer);
  }
  return deny(res,404,'Unknown API endpoint');
- }catch(e){console.error(e);return send(res,500,{error:'Unexpected server error'});}}
+ }catch(e){if(e.status)return send(res,e.status,{error:e.message});console.error(e);return send(res,500,{error:'Unexpected server error'});}}
 http.createServer(main).listen(PORT,HOST,()=>console.log(`WSJ self-hosted listening on ${HOST}:${PORT}`));
