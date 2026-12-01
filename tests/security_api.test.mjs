@@ -61,7 +61,7 @@ try{
   const check=await request('/api/drafts/check',{...auth,values:{}});
   assert.equal(check.status,200);
   assert.ok(check.body.issues.some(issue=>/health|medical/i.test(issue)));
-  assert.ok(check.body.issues.some(issue=>/GDPR/i.test(issue)));
+  assert.ok(check.body.issues.some(issue=>/Jamboree data sharing consent/i.test(issue)));
   const duplicate=await request('/api/drafts',base);
   assert.equal(duplicate.status,409);
  });
