@@ -18,7 +18,7 @@ function check(label,ok){
 }
 const env=process.env;
 check('Production mode explicitly configured',env.NODE_ENV==='production');
-check('Approved launch opening timestamp',env.REGISTRATION_OPEN_AT==='2026-12-02T00:00:00+02:00');
+// No opening date: drafts may be started at any time before the closing cutoff.
 check('Approved 9 December 23:59 SAST closing boundary',env.REGISTRATION_CLOSE_AT==='2026-12-10T00:00:00+02:00');
 check('Turnstile site key configured',Boolean(env.TURNSTILE_SITE_KEY&&env.TURNSTILE_SITE_KEY.length>=10));
 check('Turnstile secret key configured',Boolean(env.TURNSTILE_SECRET_KEY&&env.TURNSTILE_SECRET_KEY.length>=10));
