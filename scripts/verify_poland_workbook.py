@@ -38,11 +38,14 @@ def inspect(workbook, template):
                 if source.read(filename) != output.read(filename):
                     raise ValueError("Protected template part changed: " + filename)
         sheet = ET.fromstring(output.read(DATA_SHEET))
+        template_sheet = ET.fromstring(source.read(DATA_SHEET))
+        original_rows = {int(row.attrib.get("r", 0)): ET.tostring(row)
+                         for row in template_sheet.findall(".//x:sheetData/x:row", NS)}
         rows = sheet.findall(".//x:sheetData/x:row", NS)
         checked = 0
         for row in rows:
             number = int(row.attrib.get("r", 0))
-            if number < 5:
+            if number < 5 or original_rows.get(number) == ET.tostring(row):
                 continue
             keys = []
             for cell in row.findall("x:c", NS):
