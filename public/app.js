@@ -137,7 +137,14 @@ function renderInputs(section){const sectionNo=section.section.slice(0,2), qs=se
  }
  if(sectionNo==='06'){
   const comfort=['AW','AX','AY','AZ','BA','BB','BC'];let html='<h3>Activity comfort</h3><p class="note">Each question concerns comfort, not swimming ability or fitness.</p><div class="table-scroll"><table class="matrix"><thead><tr><th>Activity or environment</th><th>Comfort level</th></tr></thead><tbody>';
-  html+=qs.filter(q=>comfort.includes(q.column)).map(q=>`<tr><th>${esc(q.label)}</th><td>${field(q,true)}</td></tr>`).join('')+'</tbody></table></div>';
+  html+=qs.filter(q=>comfort.includes(q.column)).map(q=>{
+   const choices=(q.options||[]).map(o=>typeof o==='string'?o:o.label);
+   if(choices.length!==2)throw Error('Activity comfort mapping unavailable for '+q.column);
+   const affirmative=choices.find(v=>/feel comfortable/i.test(v)&&!/not/i.test(v));
+   const negative=choices.find(v=>/not feel comfortable/i.test(v));
+   if(!affirmative||!negative)throw Error('Activity comfort options must be mapped for '+q.column);
+   return `<tr><th scope="row" id="activity-label-${q.column}">${esc(q.label)}</th><td><fieldset class="screen" aria-labelledby="activity-label-${q.column}"><div class="twochoice"><label><input type="radio" name="activity-${q.column}" data-col="${q.column}" value="${esc(affirmative)}" ${values[q.column]===affirmative?'checked':''}> Comfortable</label><label><input type="radio" name="activity-${q.column}" data-col="${q.column}" value="${esc(negative)}" ${values[q.column]===negative?'checked':''}> Not Comfortable</label></div></fieldset></td></tr>`;
+  }).join('')+'</tbody></table></div>';
   html+=radio('form_only.previous_jamboree','Have you attended a previous World Scout Jamboree?');
   return html+fieldSet(qs,comfort);
  }
