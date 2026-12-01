@@ -209,7 +209,7 @@ async function main(req,res){try{
   if(!settings)return deny(res,503,'Recovery email is not configured on this server. Copy your recovery details and continue.');
   // The recovery code is already known to this authenticated draft creator; it is never stored as plaintext.
   // Only the exact address they bind on this one-time screen may receive it.
-  try{await sendSesEmail(settings,address,'Your World Scout Jamboree registration recovery details',recoveryMessage(row.reference,data.code,row.resume_expires,/^https:\/\/[a-z0-9.-]+\/[a-z0-9/_-]+$/i.test(process.env.PUBLIC_REGISTRATION_URL||'')?process.env.PUBLIC_REGISTRATION_URL:'https://wsj.theforgeza.co.za/register'));}
+  try{await sendSesEmail(settings,address,'Your World Scout Jamboree registration recovery details',recoveryMessage(row.reference,data.code,row.resume_expires,/^https:\/\/[a-z0-9.-]+\/[a-z0-9/_-]+$/i.test(process.env.PUBLIC_REGISTRATION_URL||'')?process.env.PUBLIC_REGISTRATION_URL:'https://wsj26.scouts.org.za/register'));}
   catch(e){log(row.id,'recovery_email_failed','SES delivery rejected');return deny(res,502,'Amazon SES did not accept the email. Copy your recovery details and try again.');}
   db.prepare('INSERT INTO recovery_email(registration_id,encrypted_address,created_at,emailed_at) VALUES (?,?,?,?) ON CONFLICT(registration_id) DO UPDATE SET emailed_at=excluded.emailed_at').run(row.id,seal({email:address}),stamp(),stamp());
   log(row.id,'recovery_email_sent','Recipient stored encrypted');
