@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {mkdtempSync,rmSync} from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';import {fileURLToPath} from 'node:url';
 const root=path.dirname(fileURLToPath(new URL('../server.mjs',import.meta.url)));
 const dir=mkdtempSync(path.join(os.tmpdir(),'wsj-admin-'));const port=39891;
-const child=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,PORT:String(port),APP_ENCRYPTION_KEY:crypto.randomBytes(32).toString('hex'),SESSION_SECRET:crypto.randomBytes(32).toString('hex'),CMT_ADMIN_EMAIL:'owner@example.test',CMT_ADMIN_PASSWORD:'SecureAdminPassword123!',DATA_DIR:dir},stdio:'ignore'});
+const child=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,NODE_ENV:'test',PORT:String(port),APP_ENCRYPTION_KEY:crypto.randomBytes(32).toString('hex'),SESSION_SECRET:crypto.randomBytes(32).toString('hex'),CMT_ADMIN_EMAIL:'owner@example.test',CMT_ADMIN_PASSWORD:'SecureAdminPassword123!',DATA_DIR:dir},stdio:'ignore'});
 let cookie='';
 async function call(url,dat){const res=await fetch(`http://127.0.0.1:${port}${url}`,{method:dat===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:dat===undefined?undefined:JSON.stringify(dat)});const set=res.headers.get('set-cookie');if(set?.startsWith('wsj_admin='))cookie=set.split(';')[0];return [res.status,res.headers.get('content-type')?.includes('json')?await res.json():Buffer.from(await res.arrayBuffer())];}
 async function ready(){for(let n=0;n<80;n++){try{const [status]=await call('/api/schema');if(status===200)return;}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('server failed');}
@@ -11,7 +11,7 @@ try{await ready();await test('named CMT login, protected export, configuration a
  let [p]=await call('/api/admin/troops',{troops:['Example Troop']});assert.equal(p,200);
  let [rosterUpload,recorded]=await call('/api/admin/roster',{records:[{name:'Synthetic Participant',identificationNumber:'ADMIN001001',role:'Youth Participants',troop:'Example Troop'}]});assert.equal(rosterUpload,200);assert.equal(recorded.imported,1);
  let [rosterBefore,before]=await call('/api/admin/roster');assert.equal(rosterBefore,200);assert.equal(before.records[0].status,'Outstanding');
- let [newstatus,created]=await call('/api/drafts',{role:'Youth Participants',dob:'2014-12-03',firstName:'Synthetic',surname:'Participant',troop:'Example Troop',identificationNumber:'ADMIN001001',completedBy:'Parent / Legal Guardian'});assert.equal(newstatus,201);
+ let [newstatus,created]=await call('/api/drafts',{role:'Youth Participants',dob:'2014-12-03',firstName:'Synthetic',surname:'Participant',troop:'Example Troop',identificationNumber:'ADMIN001001',completedBy:'Parent / Legal Guardian',privacyAcknowledged:true,privacyVersion:'2026-12-v1'});assert.equal(newstatus,201);
  let [rosterAfter,after]=await call('/api/admin/roster');assert.equal(rosterAfter,200);assert.equal(after.records[0].status,'Draft');
  let [check,c]=await call('/api/drafts/check',{reference:created.reference,code:created.code,values:{}});assert.equal(check,200);assert.ok(c.issues.length>10);
  let [up]=await call('/api/admin/update',{reference:created.reference,values:{E:'Example Troop',CY:'Poland',DD:'Lech Walesa Airport',DE:'2027-07-30'}});assert.equal(up,200);
