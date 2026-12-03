@@ -145,11 +145,16 @@ function actionLimited(req,action,max,period){
 function checkOrigin(req){const origin=req.headers.origin;if(!origin)return true;const host=req.headers.host;try{return new URL(origin).host===host;}catch{return false;}}
 function credential(req,dat){return dat?.code || req.headers['x-resume-code'];}
 function cacheFile(res,name){const types={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};const ext=path.extname(name);const p=path.join(root,'public',name);if(!fs.existsSync(p)){res.writeHead(404);return res.end('Not found');}res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; upgrade-insecure-requests",'X-Content-Type-Options':'nosniff',...securityHeaders()});fs.createReadStream(p).pipe(res);}
+const travelColumns=['CY','DD','DE','DF','DG','DH','DJ','DK','DL','DM','DN'];
+function travelDefaults(){return JSON.parse(db.prepare("SELECT setting_value FROM portal_settings WHERE setting_key='contingent_travel'").get()?.setting_value||'{}');}
+function travelValues(raw){const defaults=travelDefaults();return Object.fromEntries(travelColumns.map(c=>[c,String(raw[c]||defaults[c]||'')]));}
+function validTravel(c,v){return typeof v==='string'&&v.length<200&&(!v||(['DE','DK'].includes(c)?validCalendarDate(v):['DF','DL'].includes(c)?/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(v):true));}
 async function exportXlsx(records){
  const rows=records.map(r=>{const raw=unseal(r.encrypted_data);const v={...normalize(raw)};if(raw.CY!==undefined)v.CY=raw.CY;
+ Object.assign(v,travelValues(raw));v.E='';
  if(v.AF==='Other'&&raw['form_only.native_language_other'])v.AF=raw['form_only.native_language_other'];
  if(v.BP==='Other'&&raw['form_only.guardian_language_other'])v.BP=raw['form_only.guardian_language_other'];
- for(const c of columns.slice(columns.indexOf('DB'),columns.indexOf('DN')+1))if(raw[c]!==undefined)v[c]=raw[c];
+ for(const c of columns.slice(columns.indexOf('DB'),columns.indexOf('DN')+1))if(!travelColumns.includes(c)&&raw[c]!==undefined)v[c]=raw[c];
  for(const [datecol,timecol] of [['DE','DF'],['DK','DL']]){const converted=polishDateTimeFromSouthAfrica(v[datecol],v[timecol]);if(converted){v[datecol]=converted.date;v[timecol]=converted.time;}}
  const out={};for(const col of columns){let value=v[col]??'';const f=fieldMap[col];if(f.options?.length){const selected=f.options.find(o=>o.label===value);if(selected)value=process.env.EXPORT_DROPDOWN_MODE==='uuid'?selected.export_key:selected.label;}
  out[col]=String(value);}
@@ -366,10 +371,28 @@ async function main(req,res){try{
   const rows=db.prepare('SELECT id,reference,status,encrypted_data,created_at,updated_at,submitted_at FROM registrations ORDER BY id DESC').all();
   return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),jamboreeNumber:v['form_only.jamboree_number']||'',role:v.A,created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
  }
+ if(req.url==='/api/admin/travel'&&req.method==='GET'){
+  if(!adminRole(req,['owner','reviewer','exporter']))return deny(res);
+  return send(res,200,{values:travelDefaults(),fields:travelColumns.map(c=>({column:c,label:fieldMap[c]?.label||c,options:(fieldMap[c]?.options||[]).map(o=>o.label)}))});
+ }
+ if(req.url==='/api/admin/travel'&&req.method==='POST'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const dat=await body(req),v=dat.values;
+  if(!v||Array.isArray(v)||typeof v!=='object'||Object.keys(v).some(c=>!travelColumns.includes(c)||!validTravel(c,v[c])))return deny(res,422,'Invalid travel configuration');
+  const next={...travelDefaults(),...v};
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   db.prepare("INSERT INTO portal_settings(setting_key,setting_value) VALUES ('contingent_travel',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").run(JSON.stringify(next));
+   db.prepare("UPDATE registrations SET updated_at=? WHERE status='Approved'").run(stamp());
+   log(null,'contingent_travel_updated',Object.keys(v).join(','),adminSession(req).email);db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
+  return send(res,200,{values:next});
+ }
  if(req.method==='POST'&&req.url==='/api/admin/record'){
-  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
+  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,travelDefaults:travelDefaults(),values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
  }
  if(req.method==='POST'&&req.url==='/api/admin/update') {if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const travel=columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1);const allowed=['E','CY',...travel];const patch=Object.fromEntries(Object.entries(dat.values||{}).filter(([k,v])=>allowed.includes(k)&&typeof v==='string'&&v.length<200));const original=unseal(r.encrypted_data);
+  if(Object.keys(dat.values||{}).some(c=>travelColumns.includes(c)&&!validTravel(c,dat.values[c])))return deny(res,422,'Invalid individual travel value');
   if(Object.prototype.hasOwnProperty.call(dat.values||{},'form_only.jamboree_number')){
    if(typeof dat.values['form_only.jamboree_number']!=='string'||!validJamboreeNumber(dat.values['form_only.jamboree_number']))return deny(res,422,'Invalid Jamboree Number');
    patch['form_only.jamboree_number']=normalizeJamboreeNumber(dat.values['form_only.jamboree_number']);
@@ -430,7 +453,7 @@ async function main(req,res){try{
   return send(res,200,{reference:r.reference,expires:expiry,link});
  }
  if(req.method==='POST'&&req.url==='/api/admin/correction-code'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r||r.status!=='Needs correction')return deny(res,422,'Record must have Needs correction status');const code=crypto.randomBytes(32).toString('base64url');const expiry=new Date(Date.now()+14*86400000).toISOString();db.prepare('UPDATE registrations SET resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(hash(code),expiry,stamp(),r.id);log(r.id,'correction_code_issued','',adminSession(req)?.email||'');return send(res,200,{reference:r.reference,code,expires:expiry,warning:'Share code securely with participant. Shown once only.'});}
- if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:[]};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'||dat.status==='Submitted'){const v=unseal(r.encrypted_data);if(!r.submitted_at)return deny(res,422,'A participant must complete final submission and consent before approval.');const errors=validateAll(normalize(v));if(errors.length)return send(res,422,{errors});if(dat.status==='Approved'&&!String(v.E||'').trim())return deny(res,422,'Assign a patrol/team before approving.');}db.prepare('UPDATE registrations SET status=?,resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(dat.status,hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),r.id);log(r.id,'status_'+dat.status,'',adminSession(req)?.email||'');return send(res,200,{status:dat.status});}
+ if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:[]};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'||dat.status==='Submitted'){const v=unseal(r.encrypted_data);if(!r.submitted_at)return deny(res,422,'A participant must complete final submission and consent before approval.');const errors=validateAll(normalize(v));if(errors.length)return send(res,422,{errors});}db.prepare('UPDATE registrations SET status=?,resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(dat.status,hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),r.id);log(r.id,'status_'+dat.status,'',adminSession(req)?.email||'');return send(res,200,{status:dat.status});}
  if(req.method==='GET'&&req.url==='/api/admin/audit'){if(!adminRole(req,['owner']))return deny(res);const rows=db.prepare('SELECT registration_id,action,timestamp,note,actor_email FROM audit ORDER BY id DESC LIMIT 100').all();return send(res,200,{events:rows});}
  if(req.method==='GET'&&req.url==='/api/admin/export/mapping'){
   if(!adminRole(req,['owner','exporter']))return deny(res);
@@ -445,14 +468,13 @@ async function main(req,res){try{
    warning:'Jamboree Number is a local matching field and has no distinct Poland column. Importer acceptance of dropdown keys must be confirmed by Poland.'});
  }
  if(req.method==='GET'&&req.url==='/api/admin/export/check')return send(res,200,{columns:197,template:'Template 26th WSJ Data.xlsx',mappingMode:process.env.EXPORT_DROPDOWN_MODE||'unconfirmed',productionReady:process.env.EXPORT_VERIFIED==='yes',warning:'Poland importer UUID-vs-label semantics and health/accessibility column values require authority verification.',lastBatch:db.prepare('SELECT id,created_at,confirmed_at FROM export_batches ORDER BY id DESC LIMIT 1').get()||null});
- if(req.method==='POST'&&req.url==='/api/admin/export/preview'){if(!adminRole(req,['owner','exporter']))return deny(res);const rows=db.prepare("SELECT encrypted_data FROM registrations WHERE status IN ('Submitted','Approved','Exported') ORDER BY id").all();if(!rows.length)return deny(res,422,'No submitted registrations to preview');const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','TEST PREVIEW ONLY: importer format unverified');log(null,'export_preview',String(rows.length),adminSession(req)?.email||'');res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=WSJ-UNVERIFIED-PREVIEW.xlsx','Cache-Control':'no-store','X-Export-Status':'UNVERIFIED'});return res.end(buffer);}
+ if(req.method==='POST'&&req.url==='/api/admin/export/preview'){if(!adminRole(req,['owner','exporter']))return deny(res);const rows=db.prepare("SELECT encrypted_data FROM registrations WHERE status IN ('Submitted','Approved','Exported') ORDER BY id").all();if(!rows.length)return deny(res,422,'No submitted registrations to preview');const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','CMT registration review export');log(null,'export_preview',String(rows.length),adminSession(req)?.email||'');res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=WSJ-Registration-Review.xlsx','Cache-Control':'no-store','X-Export-Status':'REVIEW'});return res.end(buffer);}
  if(req.method==='POST'&&req.url==='/api/admin/export'){
   if(!adminRole(req,['owner','exporter']))return deny(res);
   await body(req);
   if(process.env.EXPORT_VERIFIED!=='yes')return deny(res,409,'Production export awaits confirmation of Poland importer dropdown value format.');
   const rows=db.prepare("SELECT id,updated_at,encrypted_data FROM registrations WHERE status='Approved' ORDER BY id").all();
   if(!rows.length)return deny(res,422,'No approved registrations available');
-  if(rows.some(r=>!String(unseal(r.encrypted_data).E||'').trim()))return deny(res,422,'At least one approved record lacks Patrol/Team ID');
   const buffer=await exportXlsx(rows);
   const sha=crypto.createHash('sha256').update(buffer).digest('hex');
   const snapshot=JSON.stringify(rows.map(r=>({id:r.id,updated:r.updated_at})));
