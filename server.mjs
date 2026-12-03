@@ -332,8 +332,10 @@ async function main(req,res){try{
    const v=unseal(row.encrypted_entry);
    const id=v.identificationHash?identities.get(v.identificationHash):identities.get(row.identity_hash);
    const num=v.jamboreeNumber?indexed.get(jamboreeHash(v.jamboreeNumber)):null;
-   const match=registry.get(id||num);
-   return {name:v.name,role:v.role,troop:v.troop,jamboreeNumber:v.jamboreeNumber||'',maskedId:v.maskedId||'Not supplied',status:match?.status||'Outstanding',reference:match?.reference||null,matchMethod:match?(id?'identity':'jamboree-number'):'unmatched'};
+   const conflict=Boolean(id&&num&&id!==num);
+   const match=conflict?null:registry.get(id||num);
+   const hasIdentifier=Boolean(v.identificationHash||v.jamboreeNumber||(v.maskedId&&v.maskedId!=='Not supplied'));
+   return {name:v.name,role:v.role,troop:v.troop,jamboreeNumber:v.jamboreeNumber||'',maskedId:v.maskedId||'Not supplied',status:conflict?'Conflict':match?.status||(hasIdentifier?'Outstanding':'Missing identifiers'),reference:match?.reference||null,matchMethod:conflict?'conflict':match?(id&&num?'both':id?'identity':'jamboree-number'):hasIdentifier?'unmatched':'missing-identifiers'};
   })});
  }
  if(req.method==='POST'&&req.url==='/api/admin/roster'){

@@ -21,7 +21,10 @@ test('owner deletion is reference selected and demands typed confirmation',()=>{
 });
 test('roster imports match only verified identity or Jamboree Number',()=>{
  assert.match(server,/jamboreeHash\(v\.jamboreeNumber\)/);
- assert.match(server,/matchMethod:match\?/);
+ assert.match(server,/matchMethod:conflict\?/);
+ assert.match(app,/Matched by Jamboree Number/);
+ assert.match(app,/id="rosterstatus"/);
+ assert.doesNotMatch(app,/ID needed to match automatically/);
  assert.match(app,/parseRosterImport/);
 });
 test('CMT account management supports role, active flag and password reset',()=>{

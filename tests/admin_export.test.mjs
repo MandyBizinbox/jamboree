@@ -20,6 +20,25 @@ try{await ready();await test('named CMT login, protected export, configuration a
  let [numSaved]=await call('/api/admin/update',{reference:created.reference,values:{'form_only.jamboree_number':'TEST-WSJ-220'}});assert.equal(numSaved,200);
  let [lookupStatus,lookup]=await call('/api/admin/roster',{records:[{name:'Synthetic With Jamboree Number',jamboreeNumber:'TEST-WSJ-220',role:'Youth Participants',troop:'Example Troop'}]});assert.equal(lookupStatus,200);assert.equal(lookup.imported,1);
  let [matchesStatus,matches]=await call('/api/admin/roster');assert.equal(matchesStatus,200);assert.ok(matches.records.some(r=>r.jamboreeNumber==='TEST-WSJ-220'&&r.reference===created.reference));
+ // Verify every reconciliation outcome against real indexed draft records.
+ let [secondStatus,second]=await call('/api/drafts',{role:'Youth Participants',dob:'2014-12-03',firstName:'Second',surname:'Synthetic',troop:'Example Troop',identificationNumber:'9001015009005',completedBy:'Parent / Legal Guardian',privacyAcknowledged:true,privacyVersion:'2026-12-v1',jamboreeNumber:'TEST-WSJ-221'});assert.equal(secondStatus,201);
+ let [extraImport]=await call('/api/admin/roster',{records:[
+ {name:'Both identifiers',identificationNumber:'9001015009004',jamboreeNumber:'TEST-WSJ-220'},
+ {name:'Conflict example',identificationNumber:'9001015009005',jamboreeNumber:'TEST-WSJ-220'},
+ {name:'Number only',jamboreeNumber:'TEST-WSJ-221'},
+ {name:'Unmatched example',jamboreeNumber:'TEST-WSJ-999'},
+ {name:'Missing identifiers example'}
+ ]});assert.equal(extraImport,200);
+ let [reconStatus,recon]=await call('/api/admin/roster');assert.equal(reconStatus,200);
+ const byName=name=>recon.records.find(r=>r.name===name);
+ assert.equal(byName('Both identifiers').matchMethod,'both');
+ assert.equal(byName('Both identifiers').reference,created.reference);
+ assert.equal(byName('Conflict example').status,'Conflict');
+ assert.equal(byName('Conflict example').reference,null);
+ assert.equal(byName('Number only').matchMethod,'jamboree-number');
+ assert.equal(byName('Number only').reference,second.reference);
+ assert.equal(byName('Unmatched example').status,'Outstanding');
+ assert.equal(byName('Missing identifiers example').status,'Missing identifiers');
  let [mapStatus,map]=await call('/api/admin/export/mapping');assert.equal(mapStatus,200);assert.equal(map.fields.length,197);
  let [f,ff]=await call('/api/admin/form-fields',{column:'S',label:'Identification Number'});assert.equal(f,200);assert.equal(ff.saved,true);
  let [sch,sc]=await call('/api/schema');assert.equal(sch,200);assert.equal(sc.sections.find(x=>x.section.startsWith('02.')).questions.find(x=>x.column==='S').label,'Identification Number');
