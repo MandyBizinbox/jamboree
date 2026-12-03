@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {sesSettingsFromEnv,validRecoveryEmail,sendSesEmail,recoveryMessage} from './ses.mjs';
+import {sesSettingsFromEnv,validRecoveryEmail,sendSesEmail,recoveryMessage,resumeUrl} from './ses.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
@@ -387,6 +387,46 @@ async function main(req,res){try{
   }catch(err){db.exec('ROLLBACK');throw err;}
   log(r.id,'admin_updated',Object.keys(patch).join(','),adminSession(req)?.email||'');
   return send(res,200,{updated:true});}
+ if(req.method==='POST'&&req.url==='/api/admin/recovery'){
+  const actor=adminSession(req);if(actor?.role!=='owner')return deny(res);
+  if(actionLimited(req,'admin_recovery',20,3600000))return deny(res,429,'Too many recovery actions. Try later.');
+  const dat=await body(req);
+  if(typeof dat.reference!=='string'||!['email','link'].includes(dat.mode)||dat.confirm!==true)return deny(res,422,'Confirm participant verification and recovery action');
+  const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');
+  if(!['Draft','Needs correction'].includes(r.status))return deny(res,409,'Only editable registrations can be recovered');
+  const code=crypto.randomBytes(32).toString('base64url'),expiry=new Date(Date.now()+30*86400000).toISOString();
+  const base=/^https:\/\/[a-z0-9.-]+\/[a-z0-9/_-]+$/i.test(process.env.PUBLIC_REGISTRATION_URL||'')?process.env.PUBLIC_REGISTRATION_URL:'https://wsj26.scouts.org.za/register';
+  const link=resumeUrl(r.reference,code,base);
+  const existing=db.prepare('SELECT encrypted_address FROM recovery_email WHERE registration_id=?').get(r.id);
+  const address=existing?safeRecoveryTarget(existing):null;
+  const settings=dat.mode==='email'?sesSettingsFromEnv():null;
+  if(dat.mode==='email'&&!validRecoveryEmail(address))return deny(res,422,'No saved recovery email. Verify the participant and use a private replacement link.');
+  if(dat.mode==='email'&&!settings)return deny(res,503,'Recovery email is not configured. Existing credentials unchanged.');
+  // Rotate before delivery, so a received link is immediately usable. Roll back on
+  // SES rejection only if no intervening credential/status change occurred.
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const changed=db.prepare("UPDATE registrations SET resume_hash=?,resume_expires=?,updated_at=? WHERE id=? AND resume_hash=? AND status=?").run(hash(code),expiry,stamp(),r.id,r.resume_hash,r.status);
+   if(changed.changes!==1){db.exec('ROLLBACK');return deny(res,409,'Registration changed; reload before retrying');}
+   log(r.id,'admin_recovery_rotated',dat.mode,actor.email);db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
+  if(dat.mode==='email'){
+   try{await sendSesEmail(settings,address,'Your World Scout Jamboree registration recovery details',recoveryMessage(r.reference,code,expiry,base));}
+   catch{
+    db.exec('BEGIN IMMEDIATE');
+    try{
+     const restored=db.prepare("UPDATE registrations SET resume_hash=?,resume_expires=? WHERE id=? AND resume_hash=? AND status=?").run(r.resume_hash,r.resume_expires,r.id,hash(code),r.status);
+     log(r.id,'admin_recovery_email_failed',restored.changes===1?'Previous credentials restored':'Registration changed; credentials not restored',actor.email);db.exec('COMMIT');
+    }catch(e){db.exec('ROLLBACK');throw e;}
+    return deny(res,502,'SES did not confirm delivery. Reload the record before retrying.');
+   }
+   db.prepare('UPDATE recovery_email SET emailed_at=? WHERE registration_id=?').run(stamp(),r.id);
+   log(r.id,'admin_recovery_email_sent','SES accepted message',actor.email);
+   if(!authorized(getRow(r.reference),code))return deny(res,409,'Email accepted but registration changed. Reload before retrying.');
+   return send(res,200,{reference:r.reference,expires:expiry,emailed:true});
+  }
+  return send(res,200,{reference:r.reference,expires:expiry,link});
+ }
  if(req.method==='POST'&&req.url==='/api/admin/correction-code'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r||r.status!=='Needs correction')return deny(res,422,'Record must have Needs correction status');const code=crypto.randomBytes(32).toString('base64url');const expiry=new Date(Date.now()+14*86400000).toISOString();db.prepare('UPDATE registrations SET resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(hash(code),expiry,stamp(),r.id);log(r.id,'correction_code_issued','',adminSession(req)?.email||'');return send(res,200,{reference:r.reference,code,expires:expiry,warning:'Share code securely with participant. Shown once only.'});}
  if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:[]};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'||dat.status==='Submitted'){const v=unseal(r.encrypted_data);if(!r.submitted_at)return deny(res,422,'A participant must complete final submission and consent before approval.');const errors=validateAll(normalize(v));if(errors.length)return send(res,422,{errors});if(dat.status==='Approved'&&!String(v.E||'').trim())return deny(res,422,'Assign a patrol/team before approving.');}db.prepare('UPDATE registrations SET status=?,resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(dat.status,hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),r.id);log(r.id,'status_'+dat.status,'',adminSession(req)?.email||'');return send(res,200,{status:dat.status});}
  if(req.method==='GET'&&req.url==='/api/admin/audit'){if(!adminRole(req,['owner']))return deny(res);const rows=db.prepare('SELECT registration_id,action,timestamp,note,actor_email FROM audit ORDER BY id DESC LIMIT 100').all();return send(res,200,{events:rows});}
