@@ -39,3 +39,13 @@ test('activity comfort radios preserve original Poland dropdown options',()=>{
  assert.match(app,/value="\$\{esc\(affirmative\)\}"/);
  assert.match(app,/value="\$\{esc\(negative\)\}"/);
 });
+
+test('CMT workspace provides separate navigable screens and registration filters',()=>{
+ for(const screen of ['overview','registrations','roster','travel','export','settings'])assert.ok(app.includes('data-cmt-screen="'+screen+'"'));
+ assert.match(app,/id="cmt-screen-nav"/);
+ assert.match(app,/id="registration-search"/);
+ assert.match(app,/id="registration-status"/);
+ assert.match(app,/data-cmt-target="registrations"/);
+ assert.match(app,/id="approvechosen"/);
+ assert.match(app,/id="download-poland"/);
+});

@@ -47,3 +47,18 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .registration-choice-divider::before{top:50%;bottom:auto;left:0;right:0;width:auto;height:1px}
   .registration-choice-divider span{padding:8px 13px}
 }
+
+/* CMT workspace navigation and overview; public form styles are unchanged. */
+[data-cmt-screen][hidden], [data-registration-index][hidden], [data-roster-index][hidden]{display:none!important}
+.cmt-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.cmt-heading h2{margin-bottom:6px}.cmt-kicker{font-size:.73rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:#597082;margin:0 0 10px}
+.cmt-nav{display:flex;flex-wrap:wrap;gap:6px;padding:9px;background:#f3f0e9;border-radius:8px;margin:18px 0 26px}
+.cmt-nav button{flex:1 1 auto;font-size:.88rem;padding:10px 12px;min-height:44px}
+.cmt-nav button.active{background:#122840;color:white;border-color:#122840}
+.cmt-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:18px 0}
+.cmt-stat{display:flex;flex-direction:column;text-align:left;gap:6px;padding:17px;background:white;border:1px solid #ddd8d0;border-radius:9px;min-height:112px}
+.cmt-stat span{font-size:.86rem;color:#536577}.cmt-stat strong{font-size:2rem;line-height:1.15;color:#122840;font-variant-numeric:tabular-nums}.cmt-stat small{font-size:.75rem;color:#536577}
+.cmt-role-row{display:grid;grid-template-columns:minmax(130px,2fr) minmax(70px,2fr) 35px;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid #e7e3dd;font-size:.88rem}
+.cmt-role-row progress{width:100%;accent-color:#264e63}.cmt-role-row strong{text-align:right}
+[data-cmt-screen="registrations"] .matrix td:first-child{min-width:0}
+@media(max-width:650px){.cmt-heading{flex-wrap:wrap}.cmt-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.cmt-stat{padding:12px}.cmt-nav button{flex:1 1 42%}.cmt-role-row{grid-template-columns:minmax(100px,1fr) minmax(50px,1fr) 28px}}
