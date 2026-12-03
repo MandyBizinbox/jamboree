@@ -43,6 +43,7 @@ try{await ready();await test('named CMT login, protected export, configuration a
  let [travelGet,travelConfig]=await call('/api/admin/travel');assert.equal(travelGet,200);assert.equal(travelConfig.values.CY,'Germany');
  let [invalidTravel]=await call('/api/admin/travel',{values:{DF:'99:00'}});assert.equal(invalidTravel,422);
  let [individual,individualData]=await call('/api/admin/record',{reference:created.reference});assert.equal(individual,200);assert.equal(individualData.values.CY,'Poland');assert.equal(individualData.travelDefaults.CY,'Germany');
+ let [draftApproval,draftResult]=await call('/api/admin/registrations/approve',{references:[created.reference,second.reference],confirm:true});assert.equal(draftApproval,200);assert.equal(draftResult.approved.length,0);assert.equal(draftResult.skipped.length,2);
  let [mapStatus,map]=await call('/api/admin/export/mapping');assert.equal(mapStatus,200);assert.equal(map.fields.length,197);
  let [f,ff]=await call('/api/admin/form-fields',{column:'S',label:'Identification Number'});assert.equal(f,200);assert.equal(ff.saved,true);
  let [sch,sc]=await call('/api/schema');assert.equal(sch,200);assert.equal(sc.sections.find(x=>x.section.startsWith('02.')).questions.find(x=>x.column==='S').label,'Identification Number');

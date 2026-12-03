@@ -25,7 +25,9 @@ try{await ready();await test('complete public registration, locking and template
  let [exportCode,blob]=await request('/api/admin/export/preview',{statuses:['Submitted']});assert.equal(exportCode,200);assert.equal(blob.subarray(0,2).toString(),'PK');assert.ok(blob.length>200000);
  let [reviewList,reviewState]=await request('/api/admin/list');assert.equal(reviewList,200);assert.equal(reviewState.records[0].status,'Submitted');
  let [assign]=await request('/api/admin/update',{reference:create.reference,values:{E:''}});assert.equal(assign,200);
- let [approval]=await request('/api/admin/status',{reference:create.reference,status:'Approved'});assert.equal(approval,200);
+ assert.equal((await request('/api/admin/registrations/approve',{references:[create.reference],confirm:false}))[0],422);
+ let [approval,bulk]=await request('/api/admin/registrations/approve',{references:[create.reference,'WSJ-NOTFOUND123'],confirm:true});assert.equal(approval,200);assert.deepEqual(bulk.approved,[create.reference]);assert.equal(bulk.skipped.length,1);
+ let [again,repeatApproval]=await request('/api/admin/registrations/approve',{references:[create.reference],confirm:true});assert.equal(again,200);assert.equal(repeatApproval.approved.length,0);assert.equal(repeatApproval.skipped.length,1);
  let [prod,workbook]=await request('/api/admin/export',{});assert.equal(prod,200);assert.equal(workbook.subarray(0,2).toString(),'PK');
  let [checkStatus,exportState]=await request('/api/admin/export/check');assert.equal(checkStatus,200);assert.ok(exportState.lastBatch?.id>0);
  let [listStatus,afterDownload]=await request('/api/admin/list');assert.equal(listStatus,200);assert.equal(afterDownload.records[0].status,'Approved');

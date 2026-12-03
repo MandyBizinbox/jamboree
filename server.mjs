@@ -453,6 +453,26 @@ async function main(req,res){try{
   return send(res,200,{reference:r.reference,expires:expiry,link});
  }
  if(req.method==='POST'&&req.url==='/api/admin/correction-code'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r||r.status!=='Needs correction')return deny(res,422,'Record must have Needs correction status');const code=crypto.randomBytes(32).toString('base64url');const expiry=new Date(Date.now()+14*86400000).toISOString();db.prepare('UPDATE registrations SET resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(hash(code),expiry,stamp(),r.id);log(r.id,'correction_code_issued','',adminSession(req)?.email||'');return send(res,200,{reference:r.reference,code,expires:expiry,warning:'Share code securely with participant. Shown once only.'});}
+ if(req.method==='POST'&&req.url==='/api/admin/registrations/approve'){
+  const actor=adminSession(req);if(actor?.role!=='owner')return deny(res);
+  const dat=await body(req),refs=dat.references;
+  if(!Array.isArray(refs)||!refs.length||refs.length>500||refs.some(r=>typeof r!=='string'||!/^WSJ-[A-Z0-9-]{6,80}$/.test(r))||new Set(refs).size!==refs.length||dat.confirm!==true)return deny(res,422,'Select unique registrations and confirm approval');
+  const approved=[],skipped=[];
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const reference of refs){
+    const r=getRow(reference);
+    if(!r){skipped.push({reference,reason:'Registration not found'});continue;}
+    if(r.status!=='Submitted'||!r.submitted_at){skipped.push({reference,reason:'Only finally submitted registrations can be bulk approved'});continue;}
+    const errors=validateAll(normalize(unseal(r.encrypted_data)));
+    if(errors.length){skipped.push({reference,reason:'Registration has validation errors',errors});continue;}
+    db.prepare("UPDATE registrations SET status='Approved',resume_hash=?,resume_expires=?,updated_at=? WHERE id=?").run(hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),r.id);
+    log(r.id,'status_Approved','Bulk approval',actor.email);approved.push(reference);
+   }
+   db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
+  return send(res,200,{approved,skipped});
+ }
  if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:[]};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'||dat.status==='Submitted'){const v=unseal(r.encrypted_data);if(!r.submitted_at)return deny(res,422,'A participant must complete final submission and consent before approval.');const errors=validateAll(normalize(v));if(errors.length)return send(res,422,{errors});}db.prepare('UPDATE registrations SET status=?,resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(dat.status,hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),r.id);log(r.id,'status_'+dat.status,'',adminSession(req)?.email||'');return send(res,200,{status:dat.status});}
  if(req.method==='GET'&&req.url==='/api/admin/audit'){if(!adminRole(req,['owner']))return deny(res);const rows=db.prepare('SELECT registration_id,action,timestamp,note,actor_email FROM audit ORDER BY id DESC LIMIT 100').all();return send(res,200,{events:rows});}
  if(req.method==='GET'&&req.url==='/api/admin/export/mapping'){
