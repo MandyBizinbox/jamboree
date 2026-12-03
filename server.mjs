@@ -468,7 +468,19 @@ async function main(req,res){try{
    warning:'Jamboree Number is a local matching field and has no distinct Poland column. Importer acceptance of dropdown keys must be confirmed by Poland.'});
  }
  if(req.method==='GET'&&req.url==='/api/admin/export/check')return send(res,200,{columns:197,template:'Template 26th WSJ Data.xlsx',mappingMode:process.env.EXPORT_DROPDOWN_MODE||'unconfirmed',productionReady:process.env.EXPORT_VERIFIED==='yes',warning:'Poland importer UUID-vs-label semantics and health/accessibility column values require authority verification.',lastBatch:db.prepare('SELECT id,created_at,confirmed_at FROM export_batches ORDER BY id DESC LIMIT 1').get()||null});
- if(req.method==='POST'&&req.url==='/api/admin/export/preview'){if(!adminRole(req,['owner','exporter']))return deny(res);const rows=db.prepare("SELECT encrypted_data FROM registrations WHERE status IN ('Submitted','Approved','Exported') ORDER BY id").all();if(!rows.length)return deny(res,422,'No submitted registrations to preview');const buffer=await exportXlsx(rows);db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','CMT registration review export');log(null,'export_preview',String(rows.length),adminSession(req)?.email||'');res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=WSJ-Registration-Review.xlsx','Cache-Control':'no-store','X-Export-Status':'REVIEW'});return res.end(buffer);}
+ if(req.method==='POST'&&req.url==='/api/admin/export/preview'){
+  if(!adminRole(req,['owner','exporter']))return deny(res);
+  const dat=await body(req);
+  const allowed=['Draft','Submitted','Needs correction','Approved','Exported'];
+  const statuses=dat.statuses===undefined?['Submitted','Approved','Exported']:dat.statuses;
+  if(!Array.isArray(statuses)||!statuses.length||statuses.length>allowed.length||statuses.some(x=>!allowed.includes(x))||new Set(statuses).size!==statuses.length)return deny(res,422,'Select at least one valid registration status');
+  const rows=db.prepare('SELECT encrypted_data FROM registrations WHERE status IN ('+statuses.map(()=>'?').join(',')+') ORDER BY id').all(...statuses);
+  if(!rows.length)return deny(res,422,'No registrations match the selected statuses');
+  const buffer=await exportXlsx(rows);
+  db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','Registration Excel download: '+statuses.join(', '));
+  log(null,'export_download',String(rows.length),adminSession(req)?.email||'');
+  res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=WSJ-Poland-Registrations.xlsx','Cache-Control':'no-store'});return res.end(buffer);
+ }
  if(req.method==='POST'&&req.url==='/api/admin/export'){
   if(!adminRole(req,['owner','exporter']))return deny(res);
   await body(req);

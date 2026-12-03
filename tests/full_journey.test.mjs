@@ -19,7 +19,11 @@ try{await ready();await test('complete public registration, locking and template
  let [done,d]=await request('/api/drafts/submit',{reference:create.reference,code:create.code,values:v});assert.equal(done,200);assert.equal(d.submitted,true);
  assert.equal((await request('/api/drafts/resume',{reference:create.reference,code:create.code}))[0],401);
  let [admin]=await request('/api/admin/login',{email:'owner@example.test',password:'StrongAdminPassword123!'});assert.equal(admin,200);
- let [exportCode,blob]=await request('/api/admin/export/preview',{});assert.equal(exportCode,200);assert.equal(blob.subarray(0,2).toString(),'PK');assert.ok(blob.length>200000);
+ assert.equal((await request('/api/admin/export/preview',{statuses:[]}))[0],422);
+ assert.equal((await request('/api/admin/export/preview',{statuses:['invalid']}))[0],422);
+ assert.equal((await request('/api/admin/export/preview',{statuses:['Draft']}))[0],422);
+ let [exportCode,blob]=await request('/api/admin/export/preview',{statuses:['Submitted']});assert.equal(exportCode,200);assert.equal(blob.subarray(0,2).toString(),'PK');assert.ok(blob.length>200000);
+ let [reviewList,reviewState]=await request('/api/admin/list');assert.equal(reviewList,200);assert.equal(reviewState.records[0].status,'Submitted');
  let [assign]=await request('/api/admin/update',{reference:create.reference,values:{E:''}});assert.equal(assign,200);
  let [approval]=await request('/api/admin/status',{reference:create.reference,status:'Approved'});assert.equal(approval,200);
  let [prod,workbook]=await request('/api/admin/export',{});assert.equal(prod,200);assert.equal(workbook.subarray(0,2).toString(),'PK');
