@@ -39,6 +39,10 @@ try{await ready();await test('named CMT login, protected export, configuration a
  assert.equal(byName('Number only').reference,second.reference);
  assert.equal(byName('Unmatched example').status,'Outstanding');
  assert.equal(byName('Missing identifiers example').status,'Missing identifiers');
+ let [travelSave]=await call('/api/admin/travel',{values:{CY:'Germany',DE:'2027-07-30',DF:'12:00'}});assert.equal(travelSave,200);
+ let [travelGet,travelConfig]=await call('/api/admin/travel');assert.equal(travelGet,200);assert.equal(travelConfig.values.CY,'Germany');
+ let [invalidTravel]=await call('/api/admin/travel',{values:{DF:'99:00'}});assert.equal(invalidTravel,422);
+ let [individual,individualData]=await call('/api/admin/record',{reference:created.reference});assert.equal(individual,200);assert.equal(individualData.values.CY,'Poland');assert.equal(individualData.travelDefaults.CY,'Germany');
  let [mapStatus,map]=await call('/api/admin/export/mapping');assert.equal(mapStatus,200);assert.equal(map.fields.length,197);
  let [f,ff]=await call('/api/admin/form-fields',{column:'S',label:'Identification Number'});assert.equal(f,200);assert.equal(ff.saved,true);
  let [sch,sc]=await call('/api/schema');assert.equal(sch,200);assert.equal(sc.sections.find(x=>x.section.startsWith('02.')).questions.find(x=>x.column==='S').label,'Identification Number');
