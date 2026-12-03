@@ -41,7 +41,9 @@ try{
   const [imported,details]=await call('/api/admin/roster',{records:[{name:'Sample Scout',role:'Youth Participants',troop:'Test Troop'}]});
   assert.equal(imported,200);assert.equal(details.imported,1);
   const [list,records]=await call('/api/admin/roster');assert.equal(list,200);
-  assert.equal(records.records[0].status,'Outstanding');
+  assert.equal(records.records[0].status,'Missing identifiers');
+  assert.equal(records.records[0].matchMethod,'missing-identifiers');
+  assert.equal(records.records[0].reference,null);
   assert.equal(records.records[0].maskedId,'Not supplied');
  });
 }finally{child.kill();rmSync(dataDir,{recursive:true,force:true});}
