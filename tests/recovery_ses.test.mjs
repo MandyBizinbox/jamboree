@@ -12,7 +12,7 @@ test('role label shows Troop Scouter while preserving legacy Poland export value
  assert.match(app,/roleOptions\(schema\.roles\)/);
 });
 test('registration entry fields clearly identify the participant',()=>{
- for(const label of ['Participant First Name','Participant Surname','Participant South African ID Number','Participant Date of Birth'])
+ for(const label of ['Participant First Name','Participant Surname','Participant National Identification Number','Participant Date of Birth'])
   assert.ok(app.includes(label),label);
 });
 test('SES API configuration reads private environment variables only',()=>{
