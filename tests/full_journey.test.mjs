@@ -14,6 +14,9 @@ try{await ready();await test('complete public registration, locking and template
  let [badEmailAuth]=await request('/api/drafts/recovery-email',{reference:create.reference,code:'wrong',email:'applicant@example.org',confirmEmail:'applicant@example.org'});assert.equal(badEmailAuth,401);
  let [invalidConfirmation]=await request('/api/drafts/recovery-email',{reference:create.reference,code:create.code,email:'applicant@example.org',confirmEmail:'somebody-else@example.org'});assert.equal(invalidConfirmation,422);
  let [smtpNotConfigured]=await request('/api/drafts/recovery-email',{reference:create.reference,code:create.code,email:'applicant@example.org',confirmEmail:'applicant@example.org'});assert.equal(smtpNotConfigured,503);
+ const pending={...v,'form_only.passport_pending':true};
+ let [pendingSave,pendingResult]=await request('/api/drafts/save',{reference:create.reference,code:create.code,values:pending,advance:false,section:0});assert.equal(pendingSave,200);assert.equal(pendingResult.values.BY,'PENDING');assert.equal(pendingResult.values.BZ,'1900-01-01');assert.deepEqual(validateAll(normalize(pendingResult.values)),[]);
+ v['form_only.passport_pending']=false;
  let [save]=await request('/api/drafts/save',{reference:create.reference,code:create.code,values:v,advance:false,section:0});assert.equal(save,200);
  let [check,r]=await request('/api/drafts/check',{reference:create.reference,code:create.code,values:v});assert.equal(check,200);assert.deepEqual(r.issues,[]);
  let [done,d]=await request('/api/drafts/submit',{reference:create.reference,code:create.code,values:v});assert.equal(done,200);assert.equal(d.submitted,true);

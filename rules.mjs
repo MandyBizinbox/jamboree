@@ -16,8 +16,8 @@ export const clientOverrides={
  BE:'Jamboree T-Shirt Size',BD:'Have you attended a previous World Scout Jamboree?',
  BX:'Other Travel Document Type',BZ:'Date of Issue',CA:'Expiry Date',CB:'Issuing Country',
  CE:'City or Town of Birth',CG:'Nationality at birth (if different)',CH:'Additional nationalities',
- CJ:'Marital Status',CK:'Please Specify Your Marital Status',CL:'Are you currently a student?',
- CM:'Is a family member a citizen of the European Union (EU), European Economic Area (EEA), or Switzerland?',
+ CJ:'Marital Status',CK:'Please Specify Your Marital Status',CL:'Are you currently a student at a school (including primary or high school), college or university?',
+ CM:'Does the Jamboree participant have a family member who is a citizen of an EU or EEA country, or Switzerland?',
  CU:'Relationship to this family member',CV:'Please Specify Your Relationship',CW:'Do you live in a country different from your nationality?',CX:'Current country of residence',
  CY:'First Schengen country of entry (CMT assigned)',CZ:'Have you previously provided fingerprints for a Schengen visa application?',
  DA:'Previous fingerprint date and visa sticker number (if known)',
@@ -55,7 +55,10 @@ export function validEmail(value){
 }
 export function roleIsIST(v){return v.A==='International Service Team';}
 export function condition(v,c){ if(!c) return true; for(const [key,expected] of Object.entries(c)){const actual=key.startsWith('form_only.')?v[key]:v[key];if(actual!==expected)return false;}return true;}
+export const pendingPassportColumns=['BW','BX','BY','BZ','CA','CB'];
+export const pendingPassportDate='1900-01-01';
 export function visible(col,v){
+ if(v['form_only.passport_pending']===true&&pendingPassportColumns.includes(col))return false;
  if(headingColumns.has(col))return false;
  if(col==='B'||col==='C'||col==='D'||col==='AB'||['AC','AD','AE'].includes(col))return false;
  if(columns.indexOf(col)>=columns.indexOf('DB')&&columns.indexOf(col)<=columns.indexOf('DN'))return false;
@@ -135,6 +138,7 @@ export function normalize(raw){const v={...raw};
  if(needsGuardian(v)&&v['form_only.emergency_reuse']==='Yes'){const map={DP:'BI',DQ:'BJ',DT:'BM',DU:'BN',DV:'BO',DW:'BQ',DX:'BR',DY:'BS',DZ:'BT',EA:'BU',EB:'BV'};for(const [to,from] of Object.entries(map))v[to]=v[from]||'';v.DR='Parent';delete v.DS;}
  if(v['form_only.emergency_address_reuse']==='Yes'){for(const [to,from] of Object.entries({DW:'T',DX:'U',DY:'V',DZ:'W',EA:'X',EB:'Y'}))v[to]=v[from]||'';}v.C='South Africa';v.D='Scouts South Africa';v.AB='No';v.BH='';
  for(const [c,x] of Object.entries(v)){if(c.startsWith('form_only.'))continue;if(!visible(c,v) && !(c==='B'||c==='C'||c==='D'||c==='AB'||(v['form_only.guardian_address_reuse']==='Yes'&&['BQ','BR','BS','BT','BU','BV'].includes(c))||(v['form_only.emergency_reuse']==='Yes'&&emergencyColumns.includes(c))||(v['form_only.emergency_address_reuse']==='Yes'&&['DW','DX','DY','DZ','EA','EB'].includes(c))))delete v[c];}
+ if(v['form_only.passport_pending']===true){for(const c of pendingPassportColumns)delete v[c];v.BY='PENDING';v.BZ=pendingPassportDate;v.CA=pendingPassportDate;}
  for(const c of ['AF','BP'])if(v[c]==='itsonga')v[c]='itsonga';
  for(let start of [['AK','AL','AM','AN'],['AO','AP','AQ','AR'],['AS','AT','AU','AV']]) if(!visible(start[0],v))for(const c of start)v[c]=options(c)?.find(x=>x.toLowerCase().startsWith('not '))||'';
  if(v.ED==='No'){v.EE='No special diet';delete v.EF;}
@@ -165,6 +169,7 @@ export function validateSection(v,index){const section=publicSections[index];if(
     errors.push(emailCol+': Confirm Email Address must match');
   }
  }
+ if(section.section.startsWith('08.')&&v['form_only.passport_pending']!==true){if(String(v.BY||'').trim().toUpperCase()==='PENDING')errors.push('Enter the actual passport number or select passport pending');for(const c of ['BZ','CA'])if(v[c]&&(!validCalendarDate(v[c])||v[c]===pendingPassportDate))errors.push((clientOverrides[c]||c)+': enter the actual passport date');if(validCalendarDate(v.BZ)&&validCalendarDate(v.CA)&&v.CA<v.BZ)errors.push('Passport expiry date must not precede issue date');}
  if(section.section.startsWith('06.') && !yesno.includes(v['form_only.previous_jamboree']))errors.push('Previous Jamboree experience is required');
  if(section.section.startsWith('09.') && v.CL==='I am not a student' && !yesno.includes(v['form_only.has_employer']))errors.push('Employment screening is required');
  if(section.section.startsWith('05.') && v.AF==='Other' && !String(v['form_only.native_language_other']||'').trim())errors.push('Please specify your native language');

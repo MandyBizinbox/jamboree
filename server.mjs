@@ -94,13 +94,14 @@ async function body(req){
  let result;try{result=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{const error=new Error('Malformed JSON');error.status=400;throw error;}
  if(!result||Array.isArray(result)||typeof result!=='object'){const error=new Error('JSON object required');error.status=400;throw error;}return result;
 }
-const allowedFormOnly=new Set(['completed_by','troop_name','mother_current_surname','father_surname','guardian_address_reuse','guardian_authority','guardian_language_other','emergency_reuse','emergency_address_reuse','native_language_other','previous_jamboree','nationality_changed','additional_nationalities','has_employer','regular_medication','healthcare_beliefs_explanation','mobility_needs_screen','disability_screen','language_french','language_spanish','language_arabic','consent','health_consent','privacy_notice_version','consent_name','consent_at','gdpr_consent','confirm_email_Z','confirm_email_BN','confirm_email_DU','jamboree_number']);
+const allowedFormOnly=new Set(['completed_by','troop_name','mother_current_surname','father_surname','guardian_address_reuse','guardian_authority','guardian_language_other','emergency_reuse','emergency_address_reuse','native_language_other','previous_jamboree','nationality_changed','additional_nationalities','has_employer','regular_medication','healthcare_beliefs_explanation','mobility_needs_screen','disability_screen','language_french','language_spanish','language_arabic','consent','health_consent','privacy_notice_version','consent_name','consent_at','gdpr_consent','confirm_email_Z','confirm_email_BN','confirm_email_DU','jamboree_number','passport_pending']);
 const immutableFromPublic=new Set(['A','C','D','E','AB','BH','CY',...columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1),'form_only.troop_name','form_only.completed_by','form_only.consent_at','form_only.jamboree_number']);
 function cleanValues(input,original={}){
  if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length>270){const error=new Error('Invalid answers');error.status=422;throw error;}
  const out=Object.create(null);
  for(const [field,value] of Object.entries(input)){
   if(field==='__proto__'||field==='constructor'||field==='prototype'||(!fieldMap[field]&&!field.startsWith('form_only.'))||(field.startsWith('form_only.')&&!allowedFormOnly.has(field.slice(10))) ){const error=new Error('Unrecognized field');error.status=422;throw error;}
+  if(field==='form_only.passport_pending'&&typeof value!=='boolean'){const error=new Error('Passport pending must be a checkbox value');error.status=422;throw error;}
   const valid=typeof value==='string'&&value.length<=3000 || typeof value==='boolean'&&field.startsWith('form_only.');
   if(!valid){const error=new Error('Unsupported answer type or size');error.status=422;throw error;}
   if(immutableFromPublic.has(field)){const expected={C:'South Africa',D:'Scouts South Africa',AB:'No',BH:''};if(value!==original[field]&&value!==expected[field]){const error=new Error('Protected field cannot be changed');error.status=422;throw error;}continue;}
@@ -152,6 +153,7 @@ function validTravel(c,v){return typeof v==='string'&&v.length<200&&(!v||(['DE',
 async function exportXlsx(records){
  const rows=records.map(r=>{const raw=unseal(r.encrypted_data);const v={...normalize(raw)};if(raw.CY!==undefined)v.CY=raw.CY;
  Object.assign(v,travelValues(raw));v.E='';
+ if(raw['form_only.passport_pending']===true){v.BY='PENDING';v.BZ='';v.CA='';}
  if(v.AF==='Other'&&raw['form_only.native_language_other'])v.AF=raw['form_only.native_language_other'];
  if(v.BP==='Other'&&raw['form_only.guardian_language_other'])v.BP=raw['form_only.guardian_language_other'];
  for(const c of columns.slice(columns.indexOf('DB'),columns.indexOf('DN')+1))if(!travelColumns.includes(c)&&raw[c]!==undefined)v[c]=raw[c];
@@ -369,7 +371,7 @@ async function main(req,res){try{
  if(req.method==='POST'&&req.url==='/api/admin/patrols'){if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);if(!roles.includes(dat.role)||!Array.isArray(dat.names)||dat.names.length>100||!dat.names.every(x=>typeof x==='string'&&x.trim().length>0&&x.length<100))return deny(res,422,'Invalid role or patrol list');const p=activePatrols();p[dat.role]=[...new Set(dat.names.map(x=>x.trim()))];savePatrols(p);log(null,'patrols_updated',dat.role,adminSession(req)?.email||'');return send(res,200,{patrols:p});}
  if(req.method==='GET'&&req.url==='/api/admin/list'){
   const rows=db.prepare('SELECT id,reference,status,encrypted_data,created_at,updated_at,submitted_at FROM registrations ORDER BY id DESC').all();
-  return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),jamboreeNumber:v['form_only.jamboree_number']||'',role:v.A,created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
+  return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),jamboreeNumber:v['form_only.jamboree_number']||'',role:v.A,passportPending:v['form_only.passport_pending']===true,created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
  }
  if(req.url==='/api/admin/travel'&&req.method==='GET'){
   if(!adminRole(req,['owner','reviewer','exporter']))return deny(res);

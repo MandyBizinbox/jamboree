@@ -49,3 +49,5 @@ test('CMT workspace provides separate navigable screens and registration filters
  assert.match(app,/id="approvechosen"/);
  assert.match(app,/id="download-poland"/);
 });
+
+test('pending passports are explicit and do not export placeholder dates',()=>{assert.match(app,/id="passport-pending"/);assert.match(app,/1900-01-01/);assert.match(server,/passport_pending/);assert.match(server,/v\.BY='PENDING';v\.BZ='';v\.CA=''/);});
