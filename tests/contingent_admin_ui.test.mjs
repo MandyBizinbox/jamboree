@@ -51,3 +51,5 @@ test('CMT workspace provides separate navigable screens and registration filters
 });
 
 test('pending passports are explicit and do not export placeholder dates',()=>{assert.match(app,/id="passport-pending"/);assert.match(app,/1900-01-01/);assert.match(server,/passport_pending/);assert.match(server,/v\.BY='PENDING';v\.BZ='';v\.CA=''/);});
+
+test('registration pages distinguish participant, guardian, emergency contact and citizenship holder',()=>{assert.match(app,/const participantSectionInstructions=/);assert.match(app,/Registration for:/);assert.doesNotMatch(app,/Traveller Details/);assert.match(app,/family member who holds EU\/EEA\/Swiss citizenship, NOT the participant/);assert.match(app,/const citizenshipHolderLabels=/);assert.match(app,/const label=registrationFieldLabel/);});
