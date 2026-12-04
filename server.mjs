@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {polishDateTimeFromSouthAfrica} from './timezone.mjs';
-import {columns,fieldMap,publicSchema,normalize,validateSection,validateAll,assertSchema,validEmail,validCalendarDate} from './rules.mjs';
+import {columns,fieldMap,publicSchema,normalize,validateSection,validateAll,assertSchema,validEmail,validCalendarDate,validIdentificationNumber} from './rules.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 assertSchema();
 const PORT=Number(process.env.PORT||3000);const HOST=process.env.HOST||'127.0.0.1';
@@ -119,14 +119,14 @@ function authorized(row,code){if(!row||!['Draft','Needs correction'].includes(ro
 function stamp(){return new Date().toISOString();}
 function openForPublic(res){if(registrationOpen())return true;deny(res,403,'The public registration window is not open. Contact CMT for assistance.');return false;}
 function ensureIdentity(registrationId,id){
- const clean=normalizedId(id);if(clean.length<6||clean.length>30)return false;
+ const clean=normalizedId(id);if(!validIdentificationNumber(id)||!clean.length||clean.length>80)return false;
  const digest=identityHash(clean);const owner=db.prepare('SELECT registration_id FROM participant_identity WHERE identity_hash=?').get(digest);
  if(owner&&owner.registration_id!==registrationId)return false;
  db.prepare('DELETE FROM participant_identity WHERE registration_id=? AND identity_hash<>?').run(registrationId,digest);
  db.prepare('INSERT OR IGNORE INTO participant_identity(identity_hash,registration_id) VALUES (?,?)').run(digest,registrationId);return true;
 }
 for(const item of db.prepare('SELECT id,encrypted_data FROM registrations').all()){
- try{const data=unseal(item.encrypted_data);const id=data.S;if(id&&normalizedId(id).length>=6&&!ensureIdentity(item.id,id))console.error('Existing duplicate identity needs CMT reconciliation:',item.id);const jamboree=data['form_only.jamboree_number'];if(jamboree&&!ensureJamboreeNumber(item.id,jamboree))console.error('Existing duplicate Jamboree Number needs CMT reconciliation:',item.id);}catch(e){console.error('Unable to index existing participant identity:',item.id,e.message);}
+ try{const data=unseal(item.encrypted_data);const id=data.S;if(id&&validIdentificationNumber(id)&&!ensureIdentity(item.id,id))console.error('Existing duplicate identity needs CMT reconciliation:',item.id);const jamboree=data['form_only.jamboree_number'];if(jamboree&&!ensureJamboreeNumber(item.id,jamboree))console.error('Existing duplicate Jamboree Number needs CMT reconciliation:',item.id);}catch(e){console.error('Unable to index existing participant identity:',item.id,e.message);}
 }
 function adminCookie(req){return (req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('wsj_admin='))?.slice(10)||'';}
 function adminSession(req){const token=adminCookie(req);if(!token||token.length!==64)return null;const row=db.prepare('SELECT u.id,u.email,u.role,s.expires_at FROM cmt_sessions s JOIN cmt_users u ON s.user_id=u.id WHERE s.token_hash=? AND u.active=1').get(hash(token));return row&&row.expires_at>stamp()?row:null;}
@@ -189,7 +189,7 @@ async function main(req,res){try{
   if(!validJamboreeNumber(dat.jamboreeNumber))return deny(res,422,'Jamboree Number may contain up to 40 letters, digits, hyphens or slashes.');
   if(dat.role==='Youth Participants'&&dat.completedBy!=='Parent / Legal Guardian')return deny(res,422,'Only parents or legal guardians may complete youth registration.');
   if(dat.role==='Youth Participants'&&(!dat.troop||!activeTroops().includes(dat.troop)))return deny(res,422,'Please select an approved troop. Contact CMT if your troop is not listed.');
-  if(!/^\d{13}$/.test(dat.identificationNumber))return deny(res,422,'Enter a valid 13-digit South African ID number.');const values={A:dat.role||'',M:dat.dob||'',F:dat.firstName.trim(),G:dat.surname.trim(),Y:'South Africa',CB:'South Africa',BV:'South Africa',EB:'South Africa',BM:'South African',DT:'South African',AA:'+27',S:normalizedId(dat.identificationNumber),'form_only.completed_by':dat.completedBy||'','form_only.privacy_notice_version':dat.privacyVersion,'form_only.jamboree_number':normalizeJamboreeNumber(dat.jamboreeNumber),'form_only.troop_name':dat.role==='Youth Participants'?dat.troop||'':''};if(!fieldMap.A.options.some(o=>o.label===values.A))return deny(res,422,'Choose a valid registration role');values.E='';
+  if(!validIdentificationNumber(dat.identificationNumber))return deny(res,422,'Enter a valid participant identification number (letters, numbers, spaces, hyphens, dots or slashes).');const values={A:dat.role||'',M:dat.dob||'',F:dat.firstName.trim(),G:dat.surname.trim(),Y:'South Africa',CB:'South Africa',BV:'South Africa',EB:'South Africa',BM:'South African',DT:'South African',AA:'+27',S:dat.identificationNumber.trim(),'form_only.completed_by':dat.completedBy||'','form_only.privacy_notice_version':dat.privacyVersion,'form_only.jamboree_number':normalizeJamboreeNumber(dat.jamboreeNumber),'form_only.troop_name':dat.role==='Youth Participants'?dat.troop||'':''};if(!fieldMap.A.options.some(o=>o.label===values.A))return deny(res,422,'Choose a valid registration role');values.E='';
   if(actionLimited(req,'create',30,3600000))return deny(res,429,'Too many new registrations from this connection. Please contact CMT for assistance.');
   const reference=`WSJ-${crypto.randomBytes(7).toString('hex').toUpperCase()}`;const code=crypto.randomBytes(32).toString('base64url');const now=stamp();const expiry=new Date(Date.now()+30*86400000).toISOString();
   if(db.prepare('SELECT registration_id FROM participant_identity WHERE identity_hash=?').get(identityHash(values.S)))return deny(res,409,'A registration may already exist for this participant. Use recovery details or contact CMT.');
@@ -354,7 +354,7 @@ async function main(req,res){try{
    if(!item||typeof item!=='object'||Array.isArray(item))return deny(res,422,'Invalid roster row');
    const id=normalizedId(item.identificationNumber),name=String(item.name||'').trim(),roleInput=String(item.role||'Youth Participants').trim(),role=roleInput==='Troop Scouter / Assistant Troop Scouters'?'Adult Patrol Leaders':roleInput,troop=String(item.troop||'').trim();
    const number=normalizeJamboreeNumber(item.jamboreeNumber);
-   if((id&&!/^\d{13}$/.test(id))||!validJamboreeNumber(number)||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster row needs a participant name, valid role, and optional 13-digit ID and Jamboree Number.');
+   if((String(item.identificationNumber||'').trim()&&!validIdentificationNumber(String(item.identificationNumber)))||!validJamboreeNumber(number)||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster row needs a participant name, valid role, and optional national ID and Jamboree Number.');
    const digest=id?identityHash(id):number?jamboreeHash(number):crypto.createHmac('sha256',IDENTITY_KEY).update('name-only:'+name.toUpperCase().replace(/\s+/g,' ')+':'+role+':'+troop).digest('hex');
    if(seen.has(digest))return deny(res,422,'Duplicate roster identity or number within this import.');seen.add(digest);
    entries.push({digest,name,role,troop,jamboreeNumber:number,identificationHash:id?identityHash(id):'',maskedId:id?'***'+id.slice(-4):'Not supplied',matchMethod:id?'identity':number?'jamboree-number':'name-only'});

@@ -12,7 +12,7 @@ const emergencyColumns=['DP','DQ','DR','DS','DT','DU','DV','DW','DX','DY','DZ','
 const allergyColumns=columns.slice(columns.indexOf('EH'),columns.indexOf('FO')+1);
 const yesno = ['Yes','No'];
 export const clientOverrides={
- S:'South African ID Number',T:'Street Address',U:'Address Line 2',W:'Province',AA:'Mobile Phone Number',
+ S:'National Identification Number',T:'Street Address',U:'Address Line 2',W:'Province',AA:'Mobile Phone Number',
  BE:'Jamboree T-Shirt Size',BD:'Have you attended a previous World Scout Jamboree?',
  BX:'Other Travel Document Type',BZ:'Date of Issue',CA:'Expiry Date',CB:'Issuing Country',
  CE:'City or Town of Birth',CG:'Nationality at birth (if different)',CH:'Additional nationalities',
@@ -31,6 +31,7 @@ export const clientOverrides={
 };
 for(const [i,c] of guardianColumns.entries()) clientOverrides[c]=['First Name','Surname','Relationship','Other Relationship','Nationality','Email Address','Phone Number','Preferred Language','Street Address','Address Line 2','City / Town','Province','Postal Code','Country'][i];
 for(const [i,c] of emergencyColumns.entries()) clientOverrides[c]=['First Name','Surname','Relationship','Other Relationship','Nationality','Email Address','Phone Number','Street Address','Address Line 2','City / Town','Province','Postal Code','Country'][i];
+export function validIdentificationNumber(value){return typeof value==='string'&&value.trim().length<=80&&/^[A-Za-z0-9][A-Za-z0-9 .\/-]*$/.test(value.trim())&&/[A-Za-z0-9]/.test(value);}
 export function validCalendarDate(value){
  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
  const d=new Date(value+'T12:00:00Z');
@@ -190,7 +191,7 @@ export function validateSection(v,index){const section=publicSections[index];if(
 export function validateAll(v){let errors=[];for(let i=0;i<publicSections.length;i++)errors.push(...validateSection(v,i).map(e=>`${publicSections[i].section}: ${e}`)); if(!['Self','Parent / Legal Guardian','Authorised Representative'].includes(v['form_only.completed_by']))errors.push('Person completing registration must be identified');
  for(const col of ['AA','BO','DV'])if(visible(col,v)&&required(col,v)&&!/^\+[1-9]\d{6,14}$/.test(String(v[col]||'').replace(/[\s().-]/g,'')))errors.push(`${col}: select a country dialing code and enter a valid contact number`);
  for(const col of ['Z','BN','DU'])if(visible(col,v)&&required(col,v)&&!validEmail(v[col]))errors.push(`${col}: enter a valid email address`);
- if(!/^\d{13}$/.test(String(v.S||'')))errors.push('A 13-digit South African ID number is required');
+ if(!validIdentificationNumber(v.S))errors.push('A valid participant national identification number is required');
  if(!validCalendarDate(v.M)||v.M>'2027-07-30'||v.M<'1900-01-01')errors.push('Enter a valid participant date of birth');
  if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')errors.push('Youth registration must be completed by a parent or legal guardian');
  if(v['form_only.consent']!==true)errors.push('Registration consent required');
