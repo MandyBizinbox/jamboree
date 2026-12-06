@@ -229,7 +229,7 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/drafts/resume'){
   if(actionLimited(req,'resume',10,900000))return deny(res,429,'Too many recovery attempts; retry later.');
-  const dat=await body(req);if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);const code=credential(req,dat);if(dat.amend===true&&r&&['Submitted','Approved'].includes(r.status)&&validResumeCredential(r,code)){db.exec('BEGIN IMMEDIATE');try{const v=reopenRegistration(r,'',true);db.exec('COMMIT');return send(res,200,{reference:r.reference,status:'Needs correction',values:v,expires:r.resume_expires});}catch(e){db.exec('ROLLBACK');throw e;}}if(!authorized(r,code))return deny(res,401,'Invalid or expired link. For an existing submitted registration, request a secure amendment link from CMT.');
+  const dat=await body(req);if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);const code=credential(req,dat);if(r&&['Submitted','Approved','Exported'].includes(r.status)&&validResumeCredential(r,code)){db.exec('BEGIN IMMEDIATE');try{const v=reopenRegistration(r,'',true);db.exec('COMMIT');return send(res,200,{reference:r.reference,status:'Needs correction',values:v,expires:r.resume_expires});}catch(e){db.exec('ROLLBACK');throw e;}}if(!authorized(r,code))return deny(res,401,'Invalid or expired link. For an existing submitted registration, request a secure amendment link from CMT.');
   return send(res,200,{reference:r.reference,status:r.status,values:unseal(r.encrypted_data),expires:r.resume_expires});
  }
  if(req.method==='POST'&&req.url==='/api/drafts/save'){
@@ -426,7 +426,7 @@ async function main(req,res){try{
   const dat=await body(req);
   if(typeof dat.reference!=='string'||!['email','link'].includes(dat.mode)||dat.confirm!==true)return deny(res,422,'Confirm participant verification and recovery action');
   const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');
-  if(!['Draft','Needs correction'].includes(r.status))return deny(res,409,'Only editable registrations can be recovered');
+  if(!['Draft','Needs correction','Submitted','Approved','Exported'].includes(r.status))return deny(res,409,'Registration is not eligible for recovery');
   const code=crypto.randomBytes(32).toString('base64url'),expiry=new Date(Date.now()+30*86400000).toISOString();
   const base=/^https:\/\/[a-z0-9.-]+\/[a-z0-9/_-]+$/i.test(process.env.PUBLIC_REGISTRATION_URL||'')?process.env.PUBLIC_REGISTRATION_URL:'https://wsj26.scouts.org.za/register';
   const link=resumeUrl(r.reference,code,base);
@@ -455,7 +455,7 @@ async function main(req,res){try{
    }
    db.prepare('UPDATE recovery_email SET emailed_at=? WHERE registration_id=?').run(stamp(),r.id);
    log(r.id,'admin_recovery_email_sent','SES accepted message',actor.email);
-   if(!authorized(getRow(r.reference),code))return deny(res,409,'Email accepted but registration changed. Reload before retrying.');
+   if(!validResumeCredential(getRow(r.reference),code))return deny(res,409,'Email accepted but registration changed. Reload before retrying.');
    return send(res,200,{reference:r.reference,expires:expiry,emailed:true});
   }
   return send(res,200,{reference:r.reference,expires:expiry,link});

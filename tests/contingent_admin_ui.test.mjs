@@ -56,7 +56,7 @@ test('registration pages distinguish participant, guardian, emergency contact an
 
 test('international identity and searchable country controls are supported',()=>{assert.match(app,/Participant National Identification Number/);assert.match(app,/data-choice-search/);assert.match(server,/validIdentificationNumber\(dat.identificationNumber\)/);assert.doesNotMatch(app,/pattern="\[0-9\]\{13\}"/);});
 
-test('combined travel documents and explicit amendment access are supported',()=>{assert.match(app,/Participant Travel Documents & Visa Requirements/);assert.match(app,/form_only.same_travel_passport/);assert.match(app,/Edit Submitted Registration/);assert.match(server,/registration_amendments/);assert.match(server,/dat.amend===true/);});
+test('combined travel documents and explicit amendment access are supported',()=>{assert.match(app,/Participant Travel Documents & Visa Requirements/);assert.match(app,/form_only.same_travel_passport/);assert.match(app,/Continue My Registration/);assert.doesNotMatch(app,/id="amend-registration"/);assert.match(server,/registration_amendments/);assert.match(server,/\['Submitted','Approved','Exported'\]\.includes\(r.status\)&&validResumeCredential/);});
 
 test('visa guidance is expandable and travel questions are conditional',()=>{assert.match(app,/function visaGuidance/);assert.match(app,/<details><summary>Who requires a Schengen visa/);assert.match(app,/form_only.travel_v2/);assert.match(server,/visa_intended_date/);});
 

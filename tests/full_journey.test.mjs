@@ -20,8 +20,8 @@ try{await ready();await test('complete public registration, locking and template
  let [save]=await request('/api/drafts/save',{reference:create.reference,code:create.code,values:v,advance:false,section:0});assert.equal(save,200);
  let [check,r]=await request('/api/drafts/check',{reference:create.reference,code:create.code,values:v});assert.equal(check,200);assert.deepEqual(r.issues,[]);
  let [done,d]=await request('/api/drafts/submit',{reference:create.reference,code:create.code,values:v});assert.equal(done,200);assert.equal(d.submitted,true);
- assert.equal((await request('/api/drafts/resume',{reference:create.reference,code:create.code}))[0],401);
- let [amendStatus,amend]=await request('/api/drafts/resume',{reference:create.reference,code:create.code,amend:true});assert.equal(amendStatus,200);assert.equal(amend.status,'Needs correction');assert.equal(amend.values['form_only.consent'],false);assert.equal(amend.values['form_only.sa_passport_number'],'SA123456');
+ assert.equal((await request('/api/drafts/resume',{reference:create.reference,code:'wrong'}))[0],401);
+ let [amendStatus,amend]=await request('/api/drafts/resume',{reference:create.reference,code:create.code});assert.equal(amendStatus,200);assert.equal(amend.status,'Needs correction');assert.equal(amend.values['form_only.consent'],false);assert.equal(amend.values['form_only.sa_passport_number'],'SA123456');
  assert.equal((await request('/api/drafts/submit',{reference:create.reference,code:create.code,values:v}))[0],200);
  let [admin]=await request('/api/admin/login',{email:'owner@example.test',password:'StrongAdminPassword123!'});assert.equal(admin,200);
  assert.equal((await request('/api/admin/export/preview',{statuses:[]}))[0],422);
@@ -39,4 +39,5 @@ try{await ready();await test('complete public registration, locking and template
  let [confirmStatus,confirmation]=await request('/api/admin/export/confirm',{batchId:exportState.lastBatch.id,confirm:'CONFIRM SENT TO POLAND'});assert.equal(confirmStatus,200);assert.equal(confirmation.participants,1);
  let [doneListStatus,afterConfirm]=await request('/api/admin/list');assert.equal(doneListStatus,200);assert.equal(afterConfirm.records[0].status,'Exported');
  let [repeat]=await request('/api/admin/export/confirm',{batchId:exportState.lastBatch.id,confirm:'CONFIRM SENT TO POLAND'});assert.equal(repeat,409);
+ let [exportedResume,exportedAmend]=await request('/api/drafts/resume',{reference:create.reference,code:create.code});assert.equal(exportedResume,200);assert.equal(exportedAmend.status,'Needs correction');assert.equal(exportedAmend.values['form_only.consent'],false);
  });}finally{child.kill();fs.rmSync(dir,{force:true,recursive:true});}

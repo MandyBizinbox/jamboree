@@ -16,7 +16,7 @@ async function request(route,data,auth=cookie){
 }
 try{
  for(let i=0;i<80;i++){try{if((await request('/api/schema')).status===200)break;}catch{}await new Promise(r=>setTimeout(r,100));}
- await test('owner recovery rotates draft credentials without altering registration; rejects other users and submitted records',async()=>{
+ await test('owner recovery rotates credentials for draft and submitted registrations; rejects other users',async()=>{
   const created=await request('/api/drafts',{role:'International Service Team',firstName:'Synthetic',surname:'Recovery',dob:'1988-04-12',identificationNumber:'9001015009007',completedBy:'Self',privacyAcknowledged:true,privacyVersion:'2026-12-v1'});
   assert.equal(created.status,201,JSON.stringify(created.body));
   const {reference,code}=created.body;
@@ -42,7 +42,7 @@ try{
    const audit=db.prepare("SELECT * FROM audit WHERE action='admin_recovery_rotated'").get();
    assert.equal(audit.actor_email,'recovery@example.test');assert.ok(!JSON.stringify(audit).includes(next));
    db.prepare("UPDATE registrations SET status='Submitted' WHERE reference=?").run(reference);
-   assert.equal((await request('/api/admin/recovery',payload)).status,409);
+   const submittedLink=await request('/api/admin/recovery',payload);assert.equal(submittedLink.status,200);assert.equal(db.prepare('SELECT status FROM registrations WHERE reference=?').get(reference).status,'Submitted');const submittedCode=new URLSearchParams(new URL(submittedLink.body.link).hash.slice(1)).get('resume').split('.')[1];assert.equal((await request('/api/drafts/resume',{reference,code:next})).status,401);const reopened=await request('/api/drafts/resume',{reference,code:submittedCode});assert.equal(reopened.status,200);assert.equal(reopened.body.status,'Needs correction');assert.equal(db.prepare('SELECT COUNT(*) AS n FROM registration_amendments').get().n,1);
   }finally{db.close();}
  });
 }finally{child.kill();rmSync(dir,{recursive:true,force:true});}
