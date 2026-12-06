@@ -65,3 +65,5 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 /* Searchable country and nationality choices */
 .choice-search{display:grid;gap:7px}.choice-search-label{font-size:.8rem;color:#536577}.choice-search select[size]:not([size="1"]){min-height:100px}.choice-search select option{padding:6px}.choice-search small{font-size:.8rem}
+
+.visa-guidance details{border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;margin:8px 0}.visa-guidance summary{cursor:pointer;font-weight:600}.visa-guidance details p{margin:10px 0}.visa-guidance a{overflow-wrap:anywhere}

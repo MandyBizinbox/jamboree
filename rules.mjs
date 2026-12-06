@@ -59,8 +59,10 @@ export function condition(v,c){ if(!c) return true; for(const [key,expected] of 
 export const pendingPassportColumns=['BW','BX','BY','BZ','CA','CB'];
 export const pendingPassportDate='1900-01-01';
 export function visible(col,v){
+ if(v['form_only.travel_v2']==='Yes'&&['CE','CF','CI','CJ','CK','CL','CM','CN','CO','CP','CQ','CR','CS','CT','CU','CV','CW','CX','CZ','DA'].includes(col)&&(!v.CC||v.CC==='No, I do not need a visa'||v['form_only.visa_unsure']===true))return false;
  if(v['form_only.passport_pending']===true&&pendingPassportColumns.includes(col))return false;
  if(headingColumns.has(col))return false;
+ if(col==='CC'&&v['form_only.visa_unsure']===true)return false;
  if(col==='B'||col==='C'||col==='D'||col==='AB'||['AC','AD','AE'].includes(col))return false;
  if(columns.indexOf(col)>=columns.indexOf('DB')&&columns.indexOf(col)<=columns.indexOf('DN'))return false;
  if(col==='CY')return false;
@@ -134,12 +136,14 @@ export const required=(col,v)=>{
 };
 const allFormOnly=['form_only.regular_medication','form_only.mobility_needs_screen','form_only.disability_screen','form_only.language_french','form_only.language_spanish','form_only.language_arabic','form_only.emergency_reuse','form_only.guardian_address_reuse'];
 export function normalize(raw){const v={...raw};
+ if(v['form_only.travel_v2']==='Yes'&&v.CZ==='Yes'&&v['form_only.fingerprint_date'])v.DA=[v['form_only.fingerprint_date'],v['form_only.visa_sticker_number']].filter(Boolean).join(' / ');
  if(!v.CE && v.N)v.CE=v.N;if(!v.CF && v.O)v.CF=v.O;
  if(v['form_only.guardian_address_reuse']==='Yes'&&needsGuardian(v)){for(const [to,from] of Object.entries({BQ:'T',BR:'U',BS:'V',BT:'W',BU:'X',BV:'Y'}))v[to]=v[from]||'';}
  if(needsGuardian(v)&&v['form_only.emergency_reuse']==='Yes'){const map={DP:'BI',DQ:'BJ',DT:'BM',DU:'BN',DV:'BO',DW:'BQ',DX:'BR',DY:'BS',DZ:'BT',EA:'BU',EB:'BV'};for(const [to,from] of Object.entries(map))v[to]=v[from]||'';v.DR='Parent';delete v.DS;}
  if(v['form_only.emergency_address_reuse']==='Yes'){for(const [to,from] of Object.entries({DW:'T',DX:'U',DY:'V',DZ:'W',EA:'X',EB:'Y'}))v[to]=v[from]||'';}v.C='South Africa';v.D='Scouts South Africa';v.AB='No';v.BH='';
  for(const [c,x] of Object.entries(v)){if(c.startsWith('form_only.'))continue;if(!visible(c,v) && !(c==='B'||c==='C'||c==='D'||c==='AB'||(v['form_only.guardian_address_reuse']==='Yes'&&['BQ','BR','BS','BT','BU','BV'].includes(c))||(v['form_only.emergency_reuse']==='Yes'&&emergencyColumns.includes(c))||(v['form_only.emergency_address_reuse']==='Yes'&&['DW','DX','DY','DZ','EA','EB'].includes(c))))delete v[c];}
  if(v['form_only.passport_pending']===true){for(const c of pendingPassportColumns)delete v[c];v.BY='PENDING';v.BZ=pendingPassportDate;v.CA=pendingPassportDate;}
+ if(v['form_only.travel_v2']==='Yes'&&v['form_only.additional_nationalities']==='No')v['form_only.same_travel_passport']='Yes';
  if(v['form_only.same_travel_passport']!=='No'){for(const k of ['sa_passport_country','sa_passport_number','sa_passport_issue','sa_passport_expiry','sa_passport_pending'])delete v['form_only.'+k];}else if(v['form_only.sa_passport_pending']===true){v['form_only.sa_passport_number']='PENDING';v['form_only.sa_passport_issue']='';v['form_only.sa_passport_expiry']='';}
  for(const c of ['AF','BP'])if(v[c]==='itsonga')v[c]='itsonga';
  for(let start of [['AK','AL','AM','AN'],['AO','AP','AQ','AR'],['AS','AT','AU','AV']]) if(!visible(start[0],v))for(const c of start)v[c]=options(c)?.find(x=>x.toLowerCase().startsWith('not '))||'';
@@ -171,10 +175,23 @@ export function validateSection(v,index){const section=publicSections[index];if(
     errors.push(emailCol+': Confirm Email Address must match');
   }
  }
+ if(section.section.startsWith('08.')&&v['form_only.travel_v2']==='Yes'){
+ const p='form_only.';
+ if(!yesno.includes(v[p+'additional_nationalities']))errors.push('Confirm whether the participant has multiple citizenships');
+ if(v[p+'additional_nationalities']==='Yes'&&!yesno.includes(v[p+'same_travel_passport']))errors.push('Confirm the passport used at both borders');
+ if(v[p+'visa_unsure']!==true&&v.CC==='Yes, I do need a Schengen visa'){
+ if(!yesno.includes(v[p+'visa_applied']))errors.push('Confirm whether the visa application has been submitted');
+ if(v[p+'visa_applied']==='Yes'&&!validCalendarDate(v[p+'visa_applied_date']))errors.push('Enter the visa application date');
+ if(v[p+'visa_applied']==='No'&&!validCalendarDate(v[p+'visa_intended_date']))errors.push('Enter the intended visa application date');
+ if(!yesno.includes(v[p+'visa_previous']))errors.push('Confirm previous Schengen visa applications');
+ if(!yesno.includes(v.CZ))errors.push('Confirm previous fingerprints');
+ if(v.CZ==='Yes'&&!validCalendarDate(v[p+'fingerprint_date']))errors.push('Enter the previous fingerprint date');
+ }
+ }
  if(section.section.startsWith('08.')&&v['form_only.same_travel_passport']==='No'){const p='form_only.sa_passport_';if(!options('CB').includes(v[p+'country']))errors.push('Select the issuing country of the South Africa border passport');if(v[p+'pending']!==true){if(!String(v[p+'number']||'').trim()||String(v[p+'number']).trim().toUpperCase()==='PENDING')errors.push('Enter the South Africa border passport number');if(!validCalendarDate(v[p+'issue'])||!validCalendarDate(v[p+'expiry'])||v[p+'issue']===pendingPassportDate||v[p+'expiry']===pendingPassportDate||v[p+'expiry']<v[p+'issue'])errors.push('Enter valid issue and expiry dates for the South Africa border passport');}}
  if(section.section.startsWith('08.')&&v['form_only.passport_pending']!==true){if(String(v.BY||'').trim().toUpperCase()==='PENDING')errors.push('Enter the actual passport number or select passport pending');for(const c of ['BZ','CA'])if(v[c]&&(!validCalendarDate(v[c])||v[c]===pendingPassportDate))errors.push((clientOverrides[c]||c)+': enter the actual passport date');if(validCalendarDate(v.BZ)&&validCalendarDate(v.CA)&&v.CA<v.BZ)errors.push('Passport expiry date must not precede issue date');}
  if(section.section.startsWith('06.') && !yesno.includes(v['form_only.previous_jamboree']))errors.push('Previous Jamboree experience is required');
- if(section.section.startsWith('09.') && v.CL==='I am not a student' && !yesno.includes(v['form_only.has_employer']))errors.push('Employment screening is required');
+ if(section.section.startsWith('09.') && visible('CL',v) && v.CL==='I am not a student' && !yesno.includes(v['form_only.has_employer']))errors.push('Employment screening is required');
  if(section.section.startsWith('05.') && v.AF==='Other' && !String(v['form_only.native_language_other']||'').trim())errors.push('Please specify your native language');
  if(section.section.startsWith('07.') && needsGuardian(v) && v.BP==='Other' && !String(v['form_only.guardian_language_other']||'').trim())errors.push('Please specify guardian language');
  if(section.section.startsWith('09.'))for(const key of ['form_only.nationality_changed','form_only.additional_nationalities'])if(!yesno.includes(v[key]))errors.push('Nationality screening is required');
@@ -204,5 +221,5 @@ export function validateAll(v){let errors=[];for(let i=0;i<publicSections.length
  return errors;}
 const originalPublicSchema=publicSections.map(s=>({...s,questions:s.questions.filter(q=>!headingColumns.has(q.excel_column)).map(q=>({column:q.excel_column,label:clientOverrides[q.excel_column]||q.display_question||q.question,options:options(q.excel_column),type:fieldMap[q.excel_column]?.type||'',required:!!q.required}))}));
 export const publicSchema=originalPublicSchema.flatMap(s=>s.section.startsWith('09.')?[]:s.section.startsWith('08.')?[{...s,section:'08. Travel documents & visa requirements',questions:[...s.questions,...originalPublicSchema.find(x=>x.section.startsWith('09.')).questions]}]:[s]);
-export function validatePublicSection(v,index){const section=publicSchema[index];if(!section)return ['Invalid section'];const prefix=section.section.slice(0,2);return publicSections.flatMap((s,i)=>s.section.startsWith(prefix+'.')||(prefix==='08'&&s.section.startsWith('09.'))?validateSection(v,i):[]).concat(prefix==='08'&&!['Yes','No'].includes(v['form_only.same_travel_passport'])?['Confirm whether the same passport is used for South Africa and Poland']:[]);}
+export function validatePublicSection(v,index){const section=publicSchema[index];if(!section)return ['Invalid section'];const prefix=section.section.slice(0,2);return publicSections.flatMap((s,i)=>s.section.startsWith(prefix+'.')||(prefix==='08'&&s.section.startsWith('09.'))?validateSection(v,i):[]).concat(prefix==='08'&&v['form_only.additional_nationalities']!=='No'&&!['Yes','No'].includes(v['form_only.same_travel_passport'])?['Confirm whether the same passport is used for South Africa and Poland']:[]);}
 export function assertSchema(){if(columns.length!==197||new Set(columns).size!==197)throw Error('197-column mapping integrity failed');}
