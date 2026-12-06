@@ -16,11 +16,13 @@ try{await ready();await test('complete public registration, locking and template
  let [smtpNotConfigured]=await request('/api/drafts/recovery-email',{reference:create.reference,code:create.code,email:'applicant@example.org',confirmEmail:'applicant@example.org'});assert.equal(smtpNotConfigured,503);
  const pending={...v,'form_only.passport_pending':true};
  let [pendingSave,pendingResult]=await request('/api/drafts/save',{reference:create.reference,code:create.code,values:pending,advance:false,section:0});assert.equal(pendingSave,200);assert.equal(pendingResult.values.BY,'PENDING');assert.equal(pendingResult.values.BZ,'1900-01-01');assert.deepEqual(validateAll(normalize(pendingResult.values)),[]);
- v['form_only.passport_pending']=false;
+ v['form_only.passport_pending']=false;v['form_only.same_travel_passport']='No';v['form_only.sa_passport_country']='South Africa';v['form_only.sa_passport_number']='SA123456';v['form_only.sa_passport_issue']='2025-01-01';v['form_only.sa_passport_expiry']='2030-01-01';
  let [save]=await request('/api/drafts/save',{reference:create.reference,code:create.code,values:v,advance:false,section:0});assert.equal(save,200);
  let [check,r]=await request('/api/drafts/check',{reference:create.reference,code:create.code,values:v});assert.equal(check,200);assert.deepEqual(r.issues,[]);
  let [done,d]=await request('/api/drafts/submit',{reference:create.reference,code:create.code,values:v});assert.equal(done,200);assert.equal(d.submitted,true);
  assert.equal((await request('/api/drafts/resume',{reference:create.reference,code:create.code}))[0],401);
+ let [amendStatus,amend]=await request('/api/drafts/resume',{reference:create.reference,code:create.code,amend:true});assert.equal(amendStatus,200);assert.equal(amend.status,'Needs correction');assert.equal(amend.values['form_only.consent'],false);assert.equal(amend.values['form_only.sa_passport_number'],'SA123456');
+ assert.equal((await request('/api/drafts/submit',{reference:create.reference,code:create.code,values:v}))[0],200);
  let [admin]=await request('/api/admin/login',{email:'owner@example.test',password:'StrongAdminPassword123!'});assert.equal(admin,200);
  assert.equal((await request('/api/admin/export/preview',{statuses:[]}))[0],422);
  assert.equal((await request('/api/admin/export/preview',{statuses:['invalid']}))[0],422);

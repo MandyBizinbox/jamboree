@@ -20,6 +20,7 @@ function savePatrols(p){fs.writeFileSync(path.join(DATA_DIR,'patrols.json'),JSON
 function activePatrols(){const f=path.join(DATA_DIR,'patrols.json');return fs.existsSync(f)?JSON.parse(fs.readFileSync(f,'utf8')):patrols();}
 function activeTroops(){try{const stored=db.prepare("SELECT setting_value FROM portal_settings WHERE setting_key='troop_names'").get()?.setting_value;return stored?JSON.parse(stored):JSON.parse(fs.readFileSync(path.join(root,'config','troops.json'),'utf8'));}catch{return [];}}
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS registrations(id INTEGER PRIMARY KEY,reference TEXT UNIQUE NOT NULL, resume_hash TEXT NOT NULL, resume_expires TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Draft', encrypted_data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, submitted_at TEXT);CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, registration_id INTEGER, action TEXT NOT NULL, timestamp TEXT NOT NULL, note TEXT);CREATE TABLE IF NOT EXISTS export_runs(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,record_count INTEGER NOT NULL,mode TEXT NOT NULL,note TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS cmt_sessions(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,token_hash TEXT UNIQUE NOT NULL,expires_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS field_overrides(column_id TEXT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE IF NOT EXISTS participant_identity(identity_hash TEXT PRIMARY KEY, registration_id INTEGER NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS expected_participants(identity_hash TEXT PRIMARY KEY, encrypted_entry TEXT NOT NULL, imported_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS portal_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS consent_records(id INTEGER PRIMARY KEY,registration_id INTEGER NOT NULL,created_at TEXT NOT NULL,encrypted_details TEXT NOT NULL); CREATE TABLE IF NOT EXISTS registration_numbers(number_hash TEXT PRIMARY KEY,registration_id INTEGER UNIQUE NOT NULL); CREATE TABLE IF NOT EXISTS deletion_audit(id INTEGER PRIMARY KEY,deleted_at TEXT NOT NULL,actor TEXT NOT NULL,record_count INTEGER NOT NULL,reason TEXT NOT NULL); CREATE TABLE IF NOT EXISTS export_batches(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,created_by TEXT NOT NULL,record_snapshot TEXT NOT NULL,sha256 TEXT NOT NULL,confirmed_at TEXT,confirmed_by TEXT); CREATE TABLE IF NOT EXISTS recovery_email(registration_id INTEGER PRIMARY KEY,encrypted_address TEXT NOT NULL,created_at TEXT NOT NULL,emailed_at TEXT); `);
+db.exec('CREATE TABLE IF NOT EXISTS registration_amendments(id INTEGER PRIMARY KEY, registration_id INTEGER NOT NULL, created_at TEXT NOT NULL, previous_status TEXT NOT NULL, encrypted_previous TEXT NOT NULL)');
 if(!db.prepare('PRAGMA table_info(audit)').all().some(column=>column.name==='actor_email'))db.exec('ALTER TABLE audit ADD COLUMN actor_email TEXT');
 const secret=process.env.APP_ENCRYPTION_KEY||'';if(!/^[0-9a-fA-F]{64}$/.test(secret))throw Error('APP_ENCRYPTION_KEY must be 64 hexadecimal characters (32 bytes)');
 const key=Buffer.from(secret,'hex');
@@ -116,7 +117,10 @@ function normalizePublicUpdate(original,input){
  return v;
 }
 function getRow(ref){return db.prepare('SELECT * FROM registrations WHERE reference=?').get(ref);}
-function authorized(row,code){if(!row||!['Draft','Needs correction'].includes(row.status)||new Date(row.resume_expires)<new Date()||!code)return false;return safe(row.resume_hash,hash(code));}
+function validResumeCredential(row,code){return !!(row&&typeof code==='string'&&code.length<=256&&new Date(row.resume_expires)>=new Date()&&safe(row.resume_hash,hash(code)));}
+function authorized(row,code){return !!(row&&['Draft','Needs correction'].includes(row.status)&&validResumeCredential(row,code));}
+function snapshotAmendment(row){db.prepare('INSERT INTO registration_amendments(registration_id,created_at,previous_status,encrypted_previous) VALUES (?,?,?,?)').run(row.id,stamp(),row.status,row.encrypted_data);}
+function reopenRegistration(row,actor,keepCredential){snapshotAmendment(row);const v=unseal(row.encrypted_data);v['form_only.consent']=false;v['form_only.health_consent']=false;v.B='';db.prepare("UPDATE registrations SET status='Needs correction',submitted_at=NULL,encrypted_data=?,resume_hash=?,resume_expires=?,updated_at=? WHERE id=?").run(seal(v),keepCredential?row.resume_hash:hash(crypto.randomBytes(32).toString('hex')),keepCredential?row.resume_expires:stamp(),stamp(),row.id);log(row.id,'amendment_started','Previous registration preserved encrypted',actor);return v;}
 function stamp(){return new Date().toISOString();}
 function openForPublic(res){if(registrationOpen())return true;deny(res,403,'The public registration window is not open. Contact CMT for assistance.');return false;}
 function ensureIdentity(registrationId,id){
@@ -225,7 +229,7 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/drafts/resume'){
   if(actionLimited(req,'resume',10,900000))return deny(res,429,'Too many recovery attempts; retry later.');
-  const dat=await body(req);if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid, expired, revoked, or submitted resume credential');
+  const dat=await body(req);if(!await verifyTurnstile(req,dat))return deny(res,403,'Security verification failed; retry.');const r=getRow(dat.reference);const code=credential(req,dat);if(dat.amend===true&&r&&['Submitted','Approved'].includes(r.status)&&validResumeCredential(r,code)){db.exec('BEGIN IMMEDIATE');try{const v=reopenRegistration(r,'',true);db.exec('COMMIT');return send(res,200,{reference:r.reference,status:'Needs correction',values:v,expires:r.resume_expires});}catch(e){db.exec('ROLLBACK');throw e;}}if(!authorized(r,code))return deny(res,401,'Invalid or expired link. For an existing submitted registration, request a secure amendment link from CMT.');
   return send(res,200,{reference:r.reference,status:r.status,values:unseal(r.encrypted_data),expires:r.resume_expires});
  }
  if(req.method==='POST'&&req.url==='/api/drafts/save'){
@@ -257,7 +261,7 @@ async function main(req,res){try{
   const errors=validateAll(v);if(errors.length)return send(res,422,{errors});
   v['form_only.consent_at']=stamp();
   db.prepare('INSERT INTO consent_records(registration_id,created_at,encrypted_details) VALUES (?,?,?)').run(r.id,v['form_only.consent_at'],seal({name:v['form_only.consent_name'],role:v.A,guardian:v['form_only.completed_by'],privacyNoticeVersion:v['form_only.privacy_notice_version'],healthConsent:v['form_only.health_consent'],registrationConsent:v['form_only.consent'],internationalSharingConsent:v.B,disclosureNoticeVersion:v['form_only.privacy_notice_version']}));
-  db.prepare("UPDATE registrations SET encrypted_data=?,status='Submitted',resume_hash=?,resume_expires=?,submitted_at=?,updated_at=? WHERE id=?").run(seal(v),hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),stamp(),r.id);log(r.id,'submitted');
+  db.prepare("UPDATE registrations SET encrypted_data=?,status='Submitted',resume_hash=?,resume_expires=?,submitted_at=?,updated_at=? WHERE id=?").run(seal(v),r.resume_hash,new Date(Date.now()+30*86400000).toISOString(),stamp(),stamp(),r.id);log(r.id,'submitted');
   return send(res,200,{submitted:true,reference:r.reference});
  }
  if(req.method==='POST'&&req.url==='/api/admin/login'){
@@ -313,6 +317,7 @@ async function main(req,res){try{
     db.prepare('DELETE FROM registration_numbers WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM participant_identity WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM consent_records WHERE registration_id=?').run(row.id);
+    db.prepare('DELETE FROM registration_amendments WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM recovery_email WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM audit WHERE registration_id=?').run(row.id);
     db.prepare('DELETE FROM registrations WHERE id=?').run(row.id);
@@ -392,7 +397,7 @@ async function main(req,res){try{
   return send(res,200,{values:next});
  }
  if(req.method==='POST'&&req.url==='/api/admin/record'){
-  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,travelDefaults:travelDefaults(),values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
+  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,travelDefaults:travelDefaults(),amendments:adminRole(req,['owner'])?db.prepare('SELECT created_at,previous_status FROM registration_amendments WHERE registration_id=? ORDER BY id DESC').all(row.id):[],values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
  }
  if(req.method==='POST'&&req.url==='/api/admin/update') {if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const travel=columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1);const allowed=['E','CY',...travel];const patch=Object.fromEntries(Object.entries(dat.values||{}).filter(([k,v])=>allowed.includes(k)&&typeof v==='string'&&v.length<200));const original=unseal(r.encrypted_data);
   if(Object.keys(dat.values||{}).some(c=>travelColumns.includes(c)&&!validTravel(c,dat.values[c])))return deny(res,422,'Invalid individual travel value');
@@ -469,14 +474,14 @@ async function main(req,res){try{
     if(r.status!=='Submitted'||!r.submitted_at){skipped.push({reference,reason:'Only finally submitted registrations can be bulk approved'});continue;}
     const errors=validateAll(normalize(unseal(r.encrypted_data)));
     if(errors.length){skipped.push({reference,reason:'Registration has validation errors',errors});continue;}
-    db.prepare("UPDATE registrations SET status='Approved',resume_hash=?,resume_expires=?,updated_at=? WHERE id=?").run(hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),r.id);
+    db.prepare("UPDATE registrations SET status='Approved',resume_hash=?,resume_expires=?,updated_at=? WHERE id=?") .run(r.resume_hash,r.resume_expires,stamp(),r.id);
     log(r.id,'status_Approved','Bulk approval',actor.email);approved.push(reference);
    }
    db.exec('COMMIT');
   }catch(e){db.exec('ROLLBACK');throw e;}
   return send(res,200,{approved,skipped});
  }
- if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:[]};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'||dat.status==='Submitted'){const v=unseal(r.encrypted_data);if(!r.submitted_at)return deny(res,422,'A participant must complete final submission and consent before approval.');const errors=validateAll(normalize(v));if(errors.length)return send(res,422,{errors});}db.prepare('UPDATE registrations SET status=?,resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(dat.status,hash(crypto.randomBytes(32).toString('hex')),stamp(),stamp(),r.id);log(r.id,'status_'+dat.status,'',adminSession(req)?.email||'');return send(res,200,{status:dat.status});}
+ if(req.method==='POST'&&req.url==='/api/admin/status'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const allowed={Draft:['Needs correction'],Submitted:['Needs correction','Approved'], 'Needs correction':['Approved','Submitted'],Approved:['Exported','Needs correction'],Exported:['Needs correction']};if(!(allowed[r.status]||[]).includes(dat.status))return deny(res,422,'Invalid status transition');if(dat.status==='Approved'||dat.status==='Submitted'){const v=unseal(r.encrypted_data);if(!r.submitted_at)return deny(res,422,'A participant must complete final submission and consent before approval.');const errors=validateAll(normalize(v));if(errors.length)return send(res,422,{errors});}db.exec('BEGIN IMMEDIATE');try{if(dat.status==='Needs correction'&&r.status!=='Draft'){reopenRegistration(r,adminSession(req)?.email||'',false);}else{db.prepare('UPDATE registrations SET status=?,resume_hash=?,resume_expires=?,updated_at=? WHERE id=?').run(dat.status,dat.status==='Approved'?r.resume_hash:hash(crypto.randomBytes(32).toString('hex')),dat.status==='Approved'?r.resume_expires:stamp(),stamp(),r.id);}log(r.id,'status_'+dat.status,'',adminSession(req)?.email||'');db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}return send(res,200,{status:dat.status});}
  if(req.method==='GET'&&req.url==='/api/admin/audit'){if(!adminRole(req,['owner']))return deny(res);const rows=db.prepare('SELECT registration_id,action,timestamp,note,actor_email FROM audit ORDER BY id DESC LIMIT 100').all();return send(res,200,{events:rows});}
  if(req.method==='GET'&&req.url==='/api/admin/export/mapping'){
   if(!adminRole(req,['owner','exporter']))return deny(res);
