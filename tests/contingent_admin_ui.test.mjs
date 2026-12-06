@@ -59,3 +59,5 @@ test('international identity and searchable country controls are supported',()=>
 test('combined travel documents and explicit amendment access are supported',()=>{assert.match(app,/Participant Travel Documents & Visa Requirements/);assert.match(app,/form_only.same_travel_passport/);assert.match(app,/Edit Submitted Registration/);assert.match(server,/registration_amendments/);assert.match(server,/dat.amend===true/);});
 
 test('visa guidance is expandable and travel questions are conditional',()=>{assert.match(app,/function visaGuidance/);assert.match(app,/<details><summary>Who requires a Schengen visa/);assert.match(app,/form_only.travel_v2/);assert.match(server,/visa_intended_date/);});
+
+test('visa requirement cannot be bypassed using the former unsure option',()=>{assert.doesNotMatch(app,/Unsure — request CMT assistance/);assert.match(app,/if\(!\['Yes','No'\]\.includes\(multiple\)\)return citizenship/);});

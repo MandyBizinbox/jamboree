@@ -59,10 +59,9 @@ export function condition(v,c){ if(!c) return true; for(const [key,expected] of 
 export const pendingPassportColumns=['BW','BX','BY','BZ','CA','CB'];
 export const pendingPassportDate='1900-01-01';
 export function visible(col,v){
- if(v['form_only.travel_v2']==='Yes'&&['CE','CF','CI','CJ','CK','CL','CM','CN','CO','CP','CQ','CR','CS','CT','CU','CV','CW','CX','CZ','DA'].includes(col)&&(!v.CC||v.CC==='No, I do not need a visa'||v['form_only.visa_unsure']===true))return false;
+ if(v['form_only.travel_v2']==='Yes'&&['CE','CF','CI','CJ','CK','CL','CM','CN','CO','CP','CQ','CR','CS','CT','CU','CV','CW','CX','CZ','DA'].includes(col)&&(!v.CC||v.CC==='No, I do not need a visa'))return false;
  if(v['form_only.passport_pending']===true&&pendingPassportColumns.includes(col))return false;
  if(headingColumns.has(col))return false;
- if(col==='CC'&&v['form_only.visa_unsure']===true)return false;
  if(col==='B'||col==='C'||col==='D'||col==='AB'||['AC','AD','AE'].includes(col))return false;
  if(columns.indexOf(col)>=columns.indexOf('DB')&&columns.indexOf(col)<=columns.indexOf('DN'))return false;
  if(col==='CY')return false;
@@ -73,7 +72,7 @@ export function visible(col,v){
  if(col==='DS')return v.DR==='Other';
  if(col==='BD')return v['form_only.previous_jamboree']==='Yes';
  if(col==='CE'||col==='CF')return true;
- if(col==='CG')return v['form_only.nationality_changed']==='Yes';
+ if(col==='CG')return (v['form_only.travel_v2']!=='Yes'||visible('CL',v))&&v['form_only.nationality_changed']==='Yes';
  if(col==='CH')return v['form_only.additional_nationalities']==='Yes';
  if(['CN','CO','CP','CQ','CR','CS','CT'].includes(col))return v.CM==='Yes';
 
@@ -136,6 +135,7 @@ export const required=(col,v)=>{
 };
 const allFormOnly=['form_only.regular_medication','form_only.mobility_needs_screen','form_only.disability_screen','form_only.language_french','form_only.language_spanish','form_only.language_arabic','form_only.emergency_reuse','form_only.guardian_address_reuse'];
 export function normalize(raw){const v={...raw};
+ if(v['form_only.travel_v2']==='Yes')delete v['form_only.visa_unsure'];
  if(v['form_only.travel_v2']==='Yes'&&v.CZ==='Yes'&&v['form_only.fingerprint_date'])v.DA=[v['form_only.fingerprint_date'],v['form_only.visa_sticker_number']].filter(Boolean).join(' / ');
  if(!v.CE && v.N)v.CE=v.N;if(!v.CF && v.O)v.CF=v.O;
  if(v['form_only.guardian_address_reuse']==='Yes'&&needsGuardian(v)){for(const [to,from] of Object.entries({BQ:'T',BR:'U',BS:'V',BT:'W',BU:'X',BV:'Y'}))v[to]=v[from]||'';}
@@ -179,7 +179,7 @@ export function validateSection(v,index){const section=publicSections[index];if(
  const p='form_only.';
  if(!yesno.includes(v[p+'additional_nationalities']))errors.push('Confirm whether the participant has multiple citizenships');
  if(v[p+'additional_nationalities']==='Yes'&&!yesno.includes(v[p+'same_travel_passport']))errors.push('Confirm the passport used at both borders');
- if(v[p+'visa_unsure']!==true&&v.CC==='Yes, I do need a Schengen visa'){
+ if(v.CC==='Yes, I do need a Schengen visa'){
  if(!yesno.includes(v[p+'visa_applied']))errors.push('Confirm whether the visa application has been submitted');
  if(v[p+'visa_applied']==='Yes'&&!validCalendarDate(v[p+'visa_applied_date']))errors.push('Enter the visa application date');
  if(v[p+'visa_applied']==='No'&&!validCalendarDate(v[p+'visa_intended_date']))errors.push('Enter the intended visa application date');
@@ -194,7 +194,7 @@ export function validateSection(v,index){const section=publicSections[index];if(
  if(section.section.startsWith('09.') && visible('CL',v) && v.CL==='I am not a student' && !yesno.includes(v['form_only.has_employer']))errors.push('Employment screening is required');
  if(section.section.startsWith('05.') && v.AF==='Other' && !String(v['form_only.native_language_other']||'').trim())errors.push('Please specify your native language');
  if(section.section.startsWith('07.') && needsGuardian(v) && v.BP==='Other' && !String(v['form_only.guardian_language_other']||'').trim())errors.push('Please specify guardian language');
- if(section.section.startsWith('09.'))for(const key of ['form_only.nationality_changed','form_only.additional_nationalities'])if(!yesno.includes(v[key]))errors.push('Nationality screening is required');
+ if(section.section.startsWith('09.'))for(const key of ['form_only.nationality_changed','form_only.additional_nationalities'])if((key!=='form_only.nationality_changed'||v['form_only.travel_v2']!=='Yes'||visible('CL',v))&&!yesno.includes(v[key]))errors.push('Nationality screening is required');
  if(section.section.startsWith('13.') && v.FT==='Yes' && !String(v['form_only.healthcare_beliefs_explanation']||'').trim())errors.push('Healthcare decision information is required');
  if(section.section.startsWith('13.'))for(const key of ['form_only.regular_medication'])if(!yesno.includes(v[key]))errors.push('Medication screening is required');
  if(section.section.startsWith('14.'))for(const key of ['form_only.mobility_needs_screen','form_only.disability_screen'])if(!yesno.includes(v[key]))errors.push('Accessibility screening is required');
