@@ -96,7 +96,7 @@ async function body(req){
  if(!result||Array.isArray(result)||typeof result!=='object'){const error=new Error('JSON object required');error.status=400;throw error;}return result;
 }
 const allowedFormOnly=new Set(['completed_by','troop_name','mother_current_surname','father_surname','guardian_address_reuse','guardian_authority','guardian_language_other','emergency_reuse','emergency_address_reuse','native_language_other','previous_jamboree','nationality_changed','additional_nationalities','has_employer','regular_medication','healthcare_beliefs_explanation','mobility_needs_screen','disability_screen','language_french','language_spanish','language_arabic','consent','health_consent','privacy_notice_version','consent_name','consent_at','gdpr_consent','confirm_email_Z','confirm_email_BN','confirm_email_DU','jamboree_number','passport_pending','same_travel_passport','sa_passport_country','sa_passport_number','sa_passport_issue','sa_passport_expiry','sa_passport_pending','travel_v2','visa_unsure','visa_applied','visa_applied_date','visa_intended_date','visa_previous','fingerprint_date','visa_sticker_number','etias_status','visa_school_name','visa_school_address']);
-const immutableFromPublic=new Set(['A','C','D','E','AB','BH','CY',...columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1),'form_only.troop_name','form_only.completed_by','form_only.consent_at','form_only.jamboree_number']);
+const immutableFromPublic=new Set(['A','C','D','E','AB','BH','CY',...columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1),'form_only.completed_by','form_only.consent_at','form_only.jamboree_number']);
 function cleanValues(input,original={}){
  if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length>270){const error=new Error('Invalid answers');error.status=422;throw error;}
  const out=Object.create(null);
@@ -239,11 +239,11 @@ async function main(req,res){try{
   const original=unseal(r.encrypted_data);const v=normalizePublicUpdate(original,dat.values||{});if(!fieldMap.A.options.some(o=>o.label===v.A))return deny(res,422,'Missing role');
   if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant ID is locked after registration creation; contact CMT to correct it.');
   if(v.A!==original.A)return deny(res,422,'Registration role cannot be changed after creation; contact CMT.');
-  if(v.A==='Youth Participants'&&!activeTroops().includes(v['form_only.troop_name'])&&v['form_only.troop_name']!==original['form_only.troop_name'])return deny(res,422,'Select an approved troop.');
+  if(v['form_only.troop_name']!==original['form_only.troop_name']&&(v.A!=='Youth Participants'||!activeTroops().includes(v['form_only.troop_name'])))return deny(res,422,'Select an approved troop for the youth participant.');
   if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')return deny(res,422,'Youth registration must be completed by a parent or legal guardian.');
   if(!ensureIdentity(r.id,v.S))return deny(res,409,'Participant identity is already registered. Contact CMT.');
   if(dat.advance){const errors=validatePublicSection(v,dat.section);if(errors.length)return send(res,422,{errors});}
-  db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(v),stamp(),r.id);if(dat.advance)log(r.id,'section_completed',String(dat.section??''));
+  db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(v),stamp(),r.id);if(v['form_only.troop_name']!==original['form_only.troop_name'])log(r.id,'troop_changed','Participant corrected troop');if(dat.advance)log(r.id,'section_completed',String(dat.section??''));
   return send(res,200,{saved:true,values:v});
  }
  if(req.method==='POST'&&req.url==='/api/drafts/check'){if(actionLimited(req,'check',40,900000))return deny(res,429,'Too many validation attempts. Retry later.');const dat=await body(req);const r=getRow(dat.reference);if(!authorized(r,credential(req,dat)))return deny(res,401,'Invalid draft credentials');const original=unseal(r.encrypted_data);const v=normalizePublicUpdate(original,dat.values||{});return send(res,200,{issues:validateAll(v),sectionCount:publicSchema.length});}
@@ -255,7 +255,7 @@ async function main(req,res){try{
   const original=unseal(r.encrypted_data);const v=normalizePublicUpdate(original,dat.values||{});
   if(normalizedId(v.S)!==normalizedId(original.S))return deny(res,422,'Participant identity cannot change after creation. Contact CMT.');
   if(v.A!==original.A)return deny(res,422,'Registration role cannot be changed after creation; contact CMT.');
-  if(v.A==='Youth Participants'&&!activeTroops().includes(v['form_only.troop_name'])&&v['form_only.troop_name']!==original['form_only.troop_name'])return deny(res,422,'Select an approved troop.');
+  if(v['form_only.troop_name']!==original['form_only.troop_name']&&(v.A!=='Youth Participants'||!activeTroops().includes(v['form_only.troop_name'])))return deny(res,422,'Select an approved troop for the youth participant.');
   if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')return deny(res,422,'Youth registration must be completed by a parent or legal guardian.');
   if(!ensureIdentity(r.id,v.S))return deny(res,409,'Participant identity is already registered. Contact CMT.');
   const errors=validateAll(v);if(errors.length)return send(res,422,{errors});

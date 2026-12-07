@@ -221,7 +221,10 @@ function renderInputs(section){const sectionNo=section.section.slice(0,2), qs=se
  if(sectionNo==='02'){
   const middle=qs.filter(q=>['F','G','H','I','J','K','L'].includes(q.column));
   const rest=qs.filter(q=>!['F','G','H','I','J','K','L'].includes(q.column));
-  return fieldSet(middle)+parentSurnameFields()+fieldSet(rest);
+  const currentTroop=values['form_only.troop_name']||'';
+  const troopOptions=[...new Set([...(schema.troops||[]),...(currentTroop?[currentTroop]:[])])];
+  const initialDetails=`<h3>Registration Details</h3><div class="review-row"><span>Registration Role</span><strong>${esc(publicRoleName(values.A))}</strong></div><div class="review-row"><span>Participant National Identification Number</span><strong>${esc(values.S)}</strong></div><div class="review-row"><span>Jamboree Number</span><strong>${esc(values['form_only.jamboree_number']||'CMT assignment pending')}</strong></div><div class="review-row"><span>Person completing registration</span><strong>${esc(values['form_only.completed_by'])}</strong></div>${values.A==='Youth Participants'?`<div class="field"><label for="edit-troop">Troop (Youth Participants) <strong class="required">REQUIRED</strong></label><select id="edit-troop" data-col="form_only.troop_name">${opts(troopOptions,currentTroop)}</select><small>Correct the participant's troop here if necessary.</small></div>`:''}<p class="note">Contact CMT if the registration role, identity number, Jamboree number or person completing registration requires correction.</p>`;
+  return initialDetails+fieldSet(middle)+parentSurnameFields()+fieldSet(rest);
  }
  return fieldSet(qs);
 }
