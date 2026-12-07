@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {polishDateTimeFromSouthAfrica} from './timezone.mjs';
-import {columns,fieldMap,publicSchema,normalize,validatePublicSection,validateAll,assertSchema,validEmail,validCalendarDate,validIdentificationNumber,recordCompletion} from './rules.mjs';
+import {columns,fieldMap,publicSchema,normalize,validatePublicSection,validateAll,assertSchema,validEmail,validCalendarDate,validIdentificationNumber,recordCompletion,options} from './rules.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 assertSchema();
 const PORT=Number(process.env.PORT||3000);const HOST=process.env.HOST||'127.0.0.1';
@@ -150,6 +150,22 @@ function actionLimited(req,action,max,period){
 }
 function checkOrigin(req){const origin=req.headers.origin;if(!origin)return true;const host=req.headers.host;try{return new URL(origin).host===host;}catch{return false;}}
 function credential(req,dat){return dat?.code || req.headers['x-resume-code'];}
+
+const cmtConsentKeys=new Set(['B','form_only.consent','form_only.health_consent','form_only.consent_name','form_only.privacy_notice_version','form_only.guardian_authority']);
+const cmtEditProtected=new Set(['C','D','E','AB','BH','CY',...columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1),'form_only.jamboree_number',...cmtConsentKeys]);
+const cmtBooleanFields=new Set(['form_only.passport_pending','form_only.sa_passport_pending']);
+const cmtYesNoFields=new Set(['additional_nationalities','same_travel_passport','nationality_changed','has_employer','previous_jamboree','guardian_address_reuse','emergency_reuse','emergency_address_reuse','regular_medication','mobility_needs_screen','disability_screen','language_french','language_spanish','language_arabic','visa_applied','visa_previous'].map(k=>'form_only.'+k));
+const cmtRevision=r=>hash(r.encrypted_data+'|'+r.status+'|'+r.updated_at);
+function cmtEditableFields(raw){
+ const report=recordCompletion(raw,true);
+ return report.sections.flatMap(sec=>sec.fields.filter(f=>!cmtEditProtected.has(f.key)&&f.status!=='Not applicable'&&f.status!=='Restricted').map(f=>{
+  const k=f.key;
+  const choices=fieldMap[k]?options(k):cmtYesNoFields.has(k)?['Yes','No']:k==='form_only.troop_name'?activeTroops():k==='form_only.completed_by'?['Self','Parent / Legal Guardian','Authorised Representative']:k==='form_only.sa_passport_country'?options('CB'):k==='form_only.etias_status'?['Not applicable','To be checked','Not yet applied','Applied','Authorisation received']:null;
+  return {key:k,label:f.label,section:sec.section,choices,boolean:cmtBooleanFields.has(k),value:raw[k]??(cmtBooleanFields.has(k)?false:''),status:f.status};
+ }));
+}
+function preserveCmtAllocations(v,original){for(const k of ['E','CY',...travelColumns,'form_only.jamboree_number'])if(Object.hasOwn(original,k))v[k]=original[k];return v;}
+
 function cacheFile(res,name){const types={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};const ext=path.extname(name);const p=path.join(root,'public',name);if(!fs.existsSync(p)){res.writeHead(404);return res.end('Not found');}res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; upgrade-insecure-requests",'X-Content-Type-Options':'nosniff',...securityHeaders()});fs.createReadStream(p).pipe(res);}
 const travelColumns=['CY','DD','DE','DF','DG','DH','DJ','DK','DL','DM','DN'];
 function travelDefaults(){return JSON.parse(db.prepare("SELECT setting_value FROM portal_settings WHERE setting_key='contingent_travel'").get()?.setting_value||'{}');}
@@ -396,8 +412,59 @@ async function main(req,res){try{
   }catch(e){db.exec('ROLLBACK');throw e;}
   return send(res,200,{values:next});
  }
+ if(req.method==='POST'&&req.url==='/api/admin/edit-fields'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const dat=await body(req),r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');
+  if(dat.revision!==cmtRevision(r))return deny(res,409,'Registration changed. Reload the record before editing.');
+  const original=unseal(r.encrypted_data),allowed=new Map(cmtEditableFields(original).map(f=>[f.key,f]));
+  if(!dat.values||Array.isArray(dat.values)||typeof dat.values!=='object'||Object.keys(dat.values).length>270)return deny(res,422,'Invalid field changes');
+  const patch={};for(const [k,val] of Object.entries(dat.values)){
+   const f=allowed.get(k);if(!f)return deny(res,422,'Field is not editable: '+k);
+   if(f.boolean?typeof val!=='boolean':typeof val!=='string'||val.length>3000)return deny(res,422,'Invalid answer for '+f.label);
+   if(f.choices&&val!==''&&!f.choices.includes(val)&&val!==original[k])return deny(res,422,'Select an approved option for '+f.label);
+   if(val!==original[k])patch[k]=val;
+  }
+  if(!Object.keys(patch).length)return send(res,200,{updated:false});
+  const v=preserveCmtAllocations(normalize({...original,...patch}),original);
+  if(!validIdentificationNumber(v.S))return deny(res,422,'Enter a valid participant identification number');
+  if(!options('A').includes(v.A))return deny(res,422,'Choose a valid registration role');
+  if(v.A==='Youth Participants'&&v['form_only.completed_by']!=='Parent / Legal Guardian')return deny(res,422,'Youth registration must be completed by a parent or legal guardian.');
+  if(v.A==='Youth Participants'&&v['form_only.troop_name']!==original['form_only.troop_name']&&!activeTroops().includes(v['form_only.troop_name']))return deny(res,422,'Select an approved troop.');
+  if(v.A!=='Youth Participants')v['form_only.troop_name']='';
+  const status=r.status==='Draft'?'Draft':'Needs correction';
+  v['form_only.consent']=false;v['form_only.health_consent']=false;v['form_only.gdpr_consent']=false;v.B='';delete v['form_only.consent_at'];
+  if(Object.hasOwn(patch,'form_only.completed_by')||Object.hasOwn(patch,'A')||Object.hasOwn(patch,'M'))v['form_only.guardian_authority']=false;
+  db.exec('BEGIN IMMEDIATE');try{
+   if(!ensureIdentity(r.id,v.S)){db.exec('ROLLBACK');return deny(res,409,'Participant identity is already registered.');}
+   snapshotAmendment(r);
+   db.prepare('UPDATE registrations SET encrypted_data=?,status=?,submitted_at=NULL,updated_at=? WHERE id=?').run(seal(v),status,stamp(),r.id);
+   log(r.id,'cmt_fields_edited',Object.keys(patch).join(','),adminSession(req).email);db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
+  return send(res,200,{updated:true,status});
+ }
+ if(req.method==='POST'&&req.url==='/api/admin/record-consent'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const dat=await body(req),r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');
+  if(dat.revision!==cmtRevision(r))return deny(res,409,'Registration changed. Reload the record.');
+  if(!['Draft','Needs correction'].includes(r.status))return deny(res,422,'Reopen the registration before recording fresh consent.');
+  if(dat.confirm!==true||dat.registrationConsent!==true||dat.healthConsent!==true||dat.sharingConsent!==true||dat.privacyAcknowledged!==true||typeof dat.name!=='string'||dat.name.trim().length<3||dat.name.length>150||typeof dat.evidence!=='string'||dat.evidence.trim().length<5||dat.evidence.length>1000||!validCalendarDate(dat.consentDate)||dat.consentDate>new Date().toISOString().slice(0,10))return deny(res,422,'Document the actual consent received, including date, evidence reference, name and all separate decisions.');
+  const original=unseal(r.encrypted_data),v=preserveCmtAllocations(normalize(original),original);
+  v['form_only.consent']=true;v['form_only.health_consent']=true;v['form_only.gdpr_consent']=true;v.B='Yes';v['form_only.consent_name']=dat.name.trim();v['form_only.privacy_notice_version']='2026-12-v1';
+  if(v.A==='Youth Participants'&&dat.guardianAuthority!==true)return deny(res,422,'Document confirmation of legal guardian authority.');
+  if(dat.guardianAuthority===true)v['form_only.guardian_authority']=true;
+  const errors=validateAll(v);if(errors.length)return send(res,422,{errors});
+  if(v.A==='Youth Participants'&&!activeTroops().includes(v['form_only.troop_name']))return deny(res,422,'Select an approved troop.');
+  const now=stamp();v['form_only.consent_at']=now;
+  db.exec('BEGIN IMMEDIATE');try{
+   snapshotAmendment(r);
+   db.prepare('INSERT INTO consent_records(registration_id,created_at,encrypted_details) VALUES (?,?,?)').run(r.id,now,seal({name:v['form_only.consent_name'],role:v.A,guardian:v['form_only.completed_by'],privacyNoticeVersion:'2026-12-v1',healthConsent:true,registrationConsent:true,internationalSharingConsent:'Yes',guardianAuthority:dat.guardianAuthority===true,source:'documented CMT capture',consentDate:dat.consentDate,evidence:dat.evidence.trim(),recordedBy:adminSession(req).email}));
+   db.prepare("UPDATE registrations SET encrypted_data=?,status='Submitted',submitted_at=?,updated_at=? WHERE id=?").run(seal(v),now,now,r.id);
+   log(r.id,'cmt_documented_consent_submitted','Consent evidence recorded encrypted',adminSession(req).email);db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
+  return send(res,200,{submitted:true});
+ }
  if(req.method==='POST'&&req.url==='/api/admin/record'){
-  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,travelDefaults:travelDefaults(),amendments:adminRole(req,['owner'])?db.prepare('SELECT created_at,previous_status FROM registration_amendments WHERE registration_id=? ORDER BY id DESC').all(row.id):[],completion:recordCompletion(unseal(row.encrypted_data),adminRole(req,['owner','medical'])),values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
+  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,travelDefaults:travelDefaults(),amendments:adminRole(req,['owner'])?db.prepare('SELECT created_at,previous_status FROM registration_amendments WHERE registration_id=? ORDER BY id DESC').all(row.id):[],revision:adminRole(req,['owner'])?cmtRevision(row):null,editableFields:adminRole(req,['owner'])?cmtEditableFields(unseal(row.encrypted_data)):[],completion:recordCompletion(unseal(row.encrypted_data),adminRole(req,['owner','medical'])),values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
  }
  if(req.method==='POST'&&req.url==='/api/admin/update') {if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const travel=columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1);const allowed=['E','CY',...travel];const patch=Object.fromEntries(Object.entries(dat.values||{}).filter(([k,v])=>allowed.includes(k)&&typeof v==='string'&&v.length<200));const original=unseal(r.encrypted_data);
   if(Object.keys(dat.values||{}).some(c=>travelColumns.includes(c)&&!validTravel(c,dat.values[c])))return deny(res,422,'Invalid individual travel value');
