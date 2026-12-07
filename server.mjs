@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {polishDateTimeFromSouthAfrica} from './timezone.mjs';
-import {columns,fieldMap,publicSchema,normalize,validatePublicSection,validateAll,assertSchema,validEmail,validCalendarDate,validIdentificationNumber} from './rules.mjs';
+import {columns,fieldMap,publicSchema,normalize,validatePublicSection,validateAll,assertSchema,validEmail,validCalendarDate,validIdentificationNumber,recordCompletion} from './rules.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 assertSchema();
 const PORT=Number(process.env.PORT||3000);const HOST=process.env.HOST||'127.0.0.1';
@@ -397,7 +397,7 @@ async function main(req,res){try{
   return send(res,200,{values:next});
  }
  if(req.method==='POST'&&req.url==='/api/admin/record'){
-  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,travelDefaults:travelDefaults(),amendments:adminRole(req,['owner'])?db.prepare('SELECT created_at,previous_status FROM registration_amendments WHERE registration_id=? ORDER BY id DESC').all(row.id):[],values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
+  const dat=await body(req);const row=getRow(dat.reference);if(!row)return deny(res,404,'Record not found');log(row.id,'record_view','',adminSession(req)?.email||'');return send(res,200,{reference:row.reference,status:row.status,travelDefaults:travelDefaults(),amendments:adminRole(req,['owner'])?db.prepare('SELECT created_at,previous_status FROM registration_amendments WHERE registration_id=? ORDER BY id DESC').all(row.id):[],completion:recordCompletion(unseal(row.encrypted_data),adminRole(req,['owner','medical'])),values:redactRecord(unseal(row.encrypted_data),adminRole(req,['owner','medical']))});
  }
  if(req.method==='POST'&&req.url==='/api/admin/update') {if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);const r=getRow(dat.reference);if(!r)return deny(res,404,'Record not found');const travel=columns.slice(columns.indexOf('DD'),columns.indexOf('DN')+1);const allowed=['E','CY',...travel];const patch=Object.fromEntries(Object.entries(dat.values||{}).filter(([k,v])=>allowed.includes(k)&&typeof v==='string'&&v.length<200));const original=unseal(r.encrypted_data);
   if(Object.keys(dat.values||{}).some(c=>travelColumns.includes(c)&&!validTravel(c,dat.values[c])))return deny(res,422,'Invalid individual travel value');

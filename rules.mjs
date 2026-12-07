@@ -223,3 +223,77 @@ const originalPublicSchema=publicSections.map(s=>({...s,questions:s.questions.fi
 export const publicSchema=originalPublicSchema.flatMap(s=>s.section.startsWith('09.')?[]:s.section.startsWith('08.')?[{...s,section:'08. Travel documents & visa requirements',questions:[...s.questions,...originalPublicSchema.find(x=>x.section.startsWith('09.')).questions]}]:[s]);
 export function validatePublicSection(v,index){const section=publicSchema[index];if(!section)return ['Invalid section'];const prefix=section.section.slice(0,2);return publicSections.flatMap((s,i)=>s.section.startsWith(prefix+'.')||(prefix==='08'&&s.section.startsWith('09.'))?validateSection(v,i):[]).concat(prefix==='08'&&v['form_only.additional_nationalities']!=='No'&&!['Yes','No'].includes(v['form_only.same_travel_passport'])?['Confirm whether the same passport is used for South Africa and Poland']:[]);}
 export function assertSchema(){if(columns.length!==197||new Set(columns).size!==197)throw Error('197-column mapping integrity failed');}
+
+/* Read-only CMT completion report. Use the same conditions and validation as submission. */
+export function recordCompletion(raw,privileged=false){
+ const v=normalize(raw),yes=v=>v==='Yes',present=x=>x!==undefined&&x!==null&&String(x).trim()!=='';
+ const medical=new Set([...columns.slice(columns.indexOf('EC'),columns.indexOf('GO')+1),'Q',...columns.slice(columns.indexOf('AW'),columns.indexOf('BC')+1)]);
+ const restricted=k=>!privileged&&(medical.has(k)||/^form_only\.(health|mobility|disability|regular_medication)/.test(k));
+ const sections=publicSchema.map(s=>({section:s.section,fields:[]}));
+ sections.unshift({section:'01. Registration & consent',fields:[]});
+ const find=n=>sections.find(s=>s.section.startsWith(n+'.'));
+ const add=(n,key,label,applicable=true,needed=false,valid=true,pending=false)=>{
+  const section=find(n);if(!section)return;
+  if(restricted(key)){section.fields.push({key,label,status:'Restricted',value:null});return;}
+  const actual=raw[key],effective=v[key],has=present(actual),derived=!has&&present(effective)&&applicable;
+  const status=!applicable?'Not applicable':pending?'Pending':!valid?'Invalid':!has&&!derived?(needed?'Missing required':'Optional unanswered'):derived?'Automatic':'Completed';
+  section.fields.push({key,label,status,value:applicable&&!pending?(has?actual:derived?effective:null):null});
+ };
+ for(const sec of publicSchema){const n=sec.section.slice(0,2);for(const q of sec.questions){
+  const c=q.column;if(c==='DA'&&v['form_only.travel_v2']==='Yes')continue;
+  const applicable=visible(c,v),needed=required(c,v);
+  let valid=!present(v[c])||!options(c)||options(c).includes(v[c]);
+  if(present(v[c])&&['Z','BN','DU'].includes(c))valid=valid&&validEmail(v[c]);
+  if(present(v[c])&&['AA','BO','DV'].includes(c))valid=valid&&/^\+[1-9]\d{6,14}$/.test(String(v[c]).replace(/[\s().-]/g,''));
+  if(c==='S')valid=valid&&(!present(v[c])||validIdentificationNumber(v[c]));
+  if(['M','BZ','CA','FV','FX'].includes(c)&&present(v[c]))valid=valid&&validCalendarDate(v[c]);
+  if(c==='M'&&present(v.M))valid=valid&&v.M>='1900-01-01'&&v.M<='2027-07-30';
+  add(n,c,q.label,applicable,needed,valid);
+ }}
+ const f=(n,k,label,applicable=true,needed=true,valid=true,pending=false)=>add(n,'form_only.'+k,label,applicable,needed,valid,pending);
+ const screen=(n,k,label,applicable=true,needed=true)=>f(n,k,label,applicable,needed,!present(raw['form_only.'+k])||yesno.includes(raw['form_only.'+k]));
+ add('01','A','Registration role',true,true,options('A').includes(v.A));
+ f('01','completed_by','Person completing registration',true,true,!present(raw['form_only.completed_by'])||(['Self','Parent / Legal Guardian','Authorised Representative'].includes(raw['form_only.completed_by'])&&(v.A!=='Youth Participants'||raw['form_only.completed_by']==='Parent / Legal Guardian')));
+ f('01','troop_name','Scout troop',v.A==='Youth Participants');
+ f('01','jamboree_number','Jamboree number',true,false);
+ f('01','privacy_notice_version','Privacy notice acknowledged',true,true,raw['form_only.privacy_notice_version']==='2026-12-v1');
+ for(const [k,l] of [['consent','Registration consent'],['health_consent','Medical and accessibility consent']])f('01',k,l,true,true,raw['form_only.'+k]===true);
+ f('01','consent_name','Name of person giving consent',true,true,String(raw['form_only.consent_name']||'').trim().length>=3&&String(raw['form_only.consent_name']||'').length<=150);
+ add('01','B','International Jamboree data sharing consent',true,true,v.B==='Yes');
+ f('02','mother_current_surname',"Mother's current surname");f('02','father_surname',"Father's surname");
+ for(const [n,c] of [['03','Z'],['07','BN'],['11','DU']])f(n,'confirm_email_'+c,'Confirm email address',visible(c,v)&&present(v[c]),true,!present(raw['form_only.confirm_email_'+c])||(validEmail(raw['form_only.confirm_email_'+c])&&raw['form_only.confirm_email_'+c].trim().toLowerCase()===String(v[c]).trim().toLowerCase()));
+ for(const l of ['french','spanish','arabic'])screen('05','language_'+l,'Additional language: '+l);
+ f('05','native_language_other','Specify native language',v.AF==='Other');
+ screen('06','previous_jamboree','Previously attended a World Scout Jamboree');
+ screen('07','guardian_address_reuse','Guardian shares participant address',needsGuardian(v));
+ f('07','guardian_authority','Guardian authority and consent',needsGuardian(v),true,raw['form_only.guardian_authority']===true);
+ f('07','guardian_language_other','Specify guardian language',needsGuardian(v)&&v.BP==='Other');
+ screen('08','additional_nationalities','Dual or multiple citizenship');
+ screen('08','same_travel_passport','Same passport for both borders',v['form_only.additional_nationalities']==='Yes');
+ f('08','passport_pending','Poland entry passport pending',true,false,true,raw['form_only.passport_pending']===true);
+ const separate=v['form_only.same_travel_passport']==='No',saPending=v['form_only.sa_passport_pending']===true;
+ f('08','sa_passport_pending','South African border passport pending',separate,false,true,saPending);
+ f('08','sa_passport_country','South African border passport issuing country',separate,true,!present(raw['form_only.sa_passport_country'])||options('CB').includes(raw['form_only.sa_passport_country']));
+ f('08','sa_passport_number','South African border passport number',separate&&!saPending,true,raw['form_only.sa_passport_number']!=='PENDING');
+ for(const [k,l] of [['issue','issue date'],['expiry','expiry date']])f('08','sa_passport_'+k,'South African border passport '+l,separate&&!saPending,true,!present(raw['form_only.sa_passport_'+k])||validCalendarDate(raw['form_only.sa_passport_'+k]));
+ const visa=v.CC==='Yes, I do need a Schengen visa',visaInfo=visible('CL',v),modern=v['form_only.travel_v2']==='Yes';
+ screen('08','nationality_changed','Nationality at birth differs',!modern||visaInfo);
+ screen('08','has_employer','Currently has employer',visaInfo&&v.CL==='I am not a student');
+ screen('08','visa_applied','Visa application submitted',visa,modern);
+ screen('08','visa_previous','Previous Schengen visa application',visa,modern);
+ for(const [k,l,ap] of [['visa_applied_date','Date visa application submitted',v['form_only.visa_applied']==='Yes'],['visa_intended_date','Intended visa application date',v['form_only.visa_applied']==='No']])f('08',k,l,visa&&ap,modern,!present(raw['form_only.'+k])||validCalendarDate(raw['form_only.'+k]));
+ f('08','fingerprint_date','Previous fingerprint collection date',visaInfo&&v.CZ==='Yes',modern&&visa,!present(raw['form_only.fingerprint_date'])||validCalendarDate(raw['form_only.fingerprint_date']));
+ f('08','visa_sticker_number','Previous visa sticker number',visaInfo&&v.CZ==='Yes',false);
+ f('08','visa_school_name','Participant school / college / university',visaInfo&&v.CL==='I am a student',false);
+ f('08','visa_school_address','Participant educational institution address',visaInfo&&v.CL==='I am a student',false);
+ f('08','etias_status','ETIAS status',v.CC==='No, I do not need a visa',false);
+ screen('11','emergency_reuse','Reuse guardian as emergency contact',needsGuardian(v));
+ screen('11','emergency_address_reuse','Emergency contact shares participant address',!needsGuardian(v)||v['form_only.emergency_reuse']==='No');
+ screen('13','regular_medication','Regular medication');
+ f('13','healthcare_beliefs_explanation','Healthcare decision explanation',v.FT==='Yes');
+ screen('14','mobility_needs_screen','Mobility screening');screen('14','disability_screen','Disability / accessibility screening');
+ // Exact validator messages are retained separately so cross-field rules are not lost.
+ // For non-medical roles, omit the validator output entirely: even a message can reveal health data.
+ const issues=privileged?validateAll(v):[];
+ return {sections,issues,validationRestricted:!privileged};
+}
