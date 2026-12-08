@@ -387,11 +387,16 @@ async function main(req,res){try{
   const numbers=new Map(db.prepare('SELECT number_hash,registration_id FROM registration_numbers').all().map(x=>[x.number_hash,x.registration_id]));
   const registry=db.prepare('SELECT id,reference,status FROM registrations ORDER BY id').all();
   const byId=new Map(registry.map(x=>[x.id,x]));
+  const claims=new Map();
+  for(const e of entries){
+   const id=identities.get(e.identificationHash),num=e.jamboreeNumber?numbers.get(jamboreeHash(e.jamboreeNumber)):null;
+   for(const key of new Set([id,num].filter(Boolean)))claims.set(key,(claims.get(key)||0)+1);
+  }
   const matched=new Set(), candidates=new Set(), summary={total:entries.length,both:0,identity:0,jamboreeNumber:0,outstanding:0,missingIdentifiers:0,conflict:0};
   const rows=entries.map(e=>{
    const id=identities.get(e.identificationHash),num=e.jamboreeNumber?numbers.get(jamboreeHash(e.jamboreeNumber)):null;
    if(id)candidates.add(id);if(num)candidates.add(num);
-   const conflict=Boolean(id&&num&&id!==num)||Boolean((id||num)&&matched.has(id||num));
+   const conflict=Boolean(id&&num&&id!==num)||Boolean([id,num].some(key=>key&&claims.get(key)>1));
    const method=conflict?'conflict':id&&num?'both':id?'identity':num?'jamboreeNumber':e.identificationHash||e.jamboreeNumber?'outstanding':'missingIdentifiers';
    summary[method]++;
    const registration=conflict?null:byId.get(id||num);
