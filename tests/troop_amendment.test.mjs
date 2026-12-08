@@ -11,6 +11,11 @@ test('participant details expose youth troop correction and retain protected ide
  assert.ok(immutable.includes("'A'"));
  assert.ok(immutable.includes("'form_only.jamboree_number'"));
  assert.match(server,/normalizedId\(v.S\)!==normalizedId\(original.S\)/);
- assert.equal((server.match(/!activeTroops\(\).includes\(v\['form_only.troop_name'\]\)/g)||[]).length,2);
+ for(const [start,end] of [['/api/drafts/save','/api/drafts/check'],['/api/drafts/submit','/api/admin/login'],['/api/admin/edit-fields','/api/admin/record-consent'],['/api/admin/record-consent','/api/admin/record']]){
+  const from=server.indexOf("req.url==='"+start+"'"),to=server.indexOf("req.url==='"+end+"'",from+1);
+  assert.ok(from>=0&&to>from,'Route boundaries: '+start);
+  const route=server.slice(from,to);
+  assert.match(route,/!activeTroops\(\).includes\(v\['form_only.troop_name'\]\)/,'Troop validation: '+start);
+ }
  assert.match(server,/troop_changed/);
 });
