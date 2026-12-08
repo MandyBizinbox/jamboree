@@ -43,6 +43,17 @@ try{await ready();await test('named CMT login, protected export, configuration a
  let [travelGet,travelConfig]=await call('/api/admin/travel');assert.equal(travelGet,200);assert.equal(travelConfig.values.CY,'Germany');
  let [invalidTravel]=await call('/api/admin/travel',{values:{DF:'99:00'}});assert.equal(invalidTravel,422);
  let [individual,individualData]=await call('/api/admin/record',{reference:created.reference});assert.equal(individual,200);assert.equal(individualData.values.CY,'Poland');assert.equal(individualData.travelDefaults.CY,'Germany');
+ const batch=[created.reference,second.reference];
+ let [patrolAssigned]=await call('/api/admin/allocations',{mode:'patrol',references:batch,values:{E:'P-TEST-7'},confirm:true});assert.equal(patrolAssigned,200);
+ let [flightAssigned]=await call('/api/admin/allocations',{mode:'arrival',references:[created.reference],values:{DH:'TEST123',DG:'Flight',DE:'2027-07-30',DF:'13:00'},confirm:true});assert.equal(flightAssigned,200);
+ let [departAssigned]=await call('/api/admin/allocations',{mode:'departure',references:[second.reference],values:{DN:'TEST456',DM:'Flight'},confirm:true});assert.equal(departAssigned,200);
+ let [crossRejected]=await call('/api/admin/allocations',{mode:'arrival',references:batch,values:{E:'WRONG'},confirm:true});assert.equal(crossRejected,422);
+ let [invalidBatch]=await call('/api/admin/allocations',{mode:'arrival',references:[created.reference,'WSJ-NOTFOUND123'],values:{DH:'WRONG'},confirm:true});assert.equal(invalidBatch,409);
+ const [,firstAllocation]=await call('/api/admin/record',{reference:created.reference});
+ const [,secondAllocation]=await call('/api/admin/record',{reference:second.reference});
+ assert.equal(firstAllocation.values.E,'P-TEST-7');assert.equal(secondAllocation.values.E,'P-TEST-7');
+ assert.equal(firstAllocation.values.DH,'TEST123');assert.ok(!secondAllocation.values.DH);assert.equal(secondAllocation.values.DN,'TEST456');assert.ok(!firstAllocation.values.DN);
+ assert.equal(firstAllocation.status,'Draft');assert.equal(secondAllocation.status,'Draft');
  let [draftApproval,draftResult]=await call('/api/admin/registrations/approve',{references:[created.reference,second.reference],confirm:true});assert.equal(draftApproval,200);assert.equal(draftResult.approved.length,0);assert.equal(draftResult.skipped.length,2);
  let [mapStatus,map]=await call('/api/admin/export/mapping');assert.equal(mapStatus,200);assert.equal(map.fields.length,197);
  let [f,ff]=await call('/api/admin/form-fields',{column:'S',label:'Identification Number'});assert.equal(f,200);assert.equal(ff.saved,true);

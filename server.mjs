@@ -173,7 +173,7 @@ function travelValues(raw){const defaults=travelDefaults();return Object.fromEnt
 function validTravel(c,v){return typeof v==='string'&&v.length<200&&(!v||(['DE','DK'].includes(c)?validCalendarDate(v):['DF','DL'].includes(c)?/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(v):true));}
 async function exportXlsx(records){
  const rows=records.map(r=>{const raw=unseal(r.encrypted_data);const v={...normalize(raw)};if(raw.CY!==undefined)v.CY=raw.CY;
- Object.assign(v,travelValues(raw));v.E='';
+ Object.assign(v,travelValues(raw));v.E=String(raw.E||'');
  if(raw['form_only.passport_pending']===true){v.BY='PENDING';v.BZ='';v.CA='';}
  if(v.AF==='Other'&&raw['form_only.native_language_other'])v.AF=raw['form_only.native_language_other'];
  if(v.BP==='Other'&&raw['form_only.guardian_language_other'])v.BP=raw['form_only.guardian_language_other'];
@@ -393,7 +393,30 @@ async function main(req,res){try{
  if(req.method==='POST'&&req.url==='/api/admin/patrols'){if(!adminRole(req,['owner','reviewer']))return deny(res);const dat=await body(req);if(!roles.includes(dat.role)||!Array.isArray(dat.names)||dat.names.length>100||!dat.names.every(x=>typeof x==='string'&&x.trim().length>0&&x.length<100))return deny(res,422,'Invalid role or patrol list');const p=activePatrols();p[dat.role]=[...new Set(dat.names.map(x=>x.trim()))];savePatrols(p);log(null,'patrols_updated',dat.role,adminSession(req)?.email||'');return send(res,200,{patrols:p});}
  if(req.method==='GET'&&req.url==='/api/admin/list'){
   const rows=db.prepare('SELECT id,reference,status,encrypted_data,created_at,updated_at,submitted_at FROM registrations ORDER BY id DESC').all();
-  return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),jamboreeNumber:v['form_only.jamboree_number']||'',role:v.A,passportPending:v['form_only.passport_pending']===true||v['form_only.sa_passport_pending']===true,travelPassportChoice:v['form_only.same_travel_passport']||'',polandPassportCountry:v.CB||'',saPassportCountry:v['form_only.same_travel_passport']==='No'?v['form_only.sa_passport_country']||'':v.CB||'',visa:v['form_only.visa_unsure']===true?'CMT review required':v.CC||'',created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
+  return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),jamboreeNumber:v['form_only.jamboree_number']||'',role:v.A,troop:v['form_only.troop_name']||'',patrol:v.E||'',allocation:travelValues(v),passportPending:v['form_only.passport_pending']===true||v['form_only.sa_passport_pending']===true,travelPassportChoice:v['form_only.same_travel_passport']||'',polandPassportCountry:v.CB||'',saPassportCountry:v['form_only.same_travel_passport']==='No'?v['form_only.sa_passport_country']||'':v.CB||'',visa:v['form_only.visa_unsure']===true?'CMT review required':v.CC||'',created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
+ }
+ if(req.url==='/api/admin/allocations'&&req.method==='POST'){
+  const actor=adminSession(req);if(actor?.role!=='owner')return deny(res);
+  const dat=await body(req),refs=dat.references,mode=dat.mode,patch=dat.values;
+  const allowed={patrol:['E'],arrival:['CY','DD','DE','DF','DG','DH'],departure:['DJ','DK','DL','DM','DN']};
+  if(!Object.hasOwn(allowed,mode)||!Array.isArray(refs)||!refs.length||refs.length>500||new Set(refs).size!==refs.length||refs.some(x=>typeof x!=='string'||!/^WSJ-[A-Z0-9-]{6,80}$/.test(x))||dat.confirm!==true||!patch||typeof patch!=='object'||Array.isArray(patch)||!Object.keys(patch).length)return deny(res,422,'Select a batch, choose allocation fields and confirm.');
+  for(const [k,v] of Object.entries(patch)){
+   if(!allowed[mode].includes(k)||typeof v!=='string'||v.length>=200||(k!=='E'&&(!validTravel(k,v)||(fieldMap[k]?.options?.length&&v&&!fieldMap[k].options.some(o=>o.label===v)))))return deny(res,422,'Invalid allocation field: '+k);
+  }
+  if(mode==='patrol'&&!patch.E?.trim()&&dat.clear!==true)return deny(res,422,'Enter a Patrol ID or explicitly clear the allocation.');
+  const updated=[],unchanged=[];
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const rows=refs.map(getRow);if(rows.some(r=>!r)){db.exec('ROLLBACK');return deny(res,409,'One or more registrations no longer exist. Reload the list.');}
+   for(const r of rows){
+    const raw=unseal(r.encrypted_data),next={...raw,...patch};
+    if(Object.keys(patch).every(k=>String(raw[k]||'')===patch[k])){unchanged.push(r.reference);continue;}
+    db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal(next),stamp(),r.id);
+    log(r.id,'bulk_'+mode+'_allocation',Object.keys(patch).join(','),actor.email);updated.push(r.reference);
+   }
+   db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
+  return send(res,200,{updated,unchanged});
  }
  if(req.url==='/api/admin/travel'&&req.method==='GET'){
   if(!adminRole(req,['owner','reviewer','exporter']))return deny(res);
