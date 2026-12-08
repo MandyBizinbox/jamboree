@@ -380,7 +380,7 @@ async function main(req,res){try{
    const number=normalizeJamboreeNumber(item.jamboreeNumber);
    if((String(item.identificationNumber||'').trim()&&!validIdentificationNumber(String(item.identificationNumber)))||!validJamboreeNumber(number)||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster row needs a participant name, valid role, and optional national ID and Jamboree Number.');
    const digest=id?identityHash(id):number?jamboreeHash(number):crypto.createHmac('sha256',IDENTITY_KEY).update('name-only:'+name.toUpperCase().replace(/\s+/g,' ')+':'+role+':'+troop).digest('hex');
-   if(seen.has(digest)||(number&&seenNumbers.has(number)))return deny(res,422,'Duplicate roster identity or number within this import.');seen.add(digest);if(number)seenNumbers.add(number);
+   if(seen.has(digest)||(mode==='replace'&&number&&seenNumbers.has(number)))return deny(res,422,'Duplicate roster identity or number within this import.');seen.add(digest);if(number)seenNumbers.add(number);
    entries.push({digest,name,role,troop,jamboreeNumber:number,identificationHash:id?identityHash(id):'',maskedId:id?'***'+id.slice(-4):'Not supplied',matchMethod:id?'identity':number?'jamboree-number':'name-only'});
   }
   const identities=new Map(db.prepare('SELECT identity_hash,registration_id FROM participant_identity').all().map(x=>[x.identity_hash,x.registration_id]));
