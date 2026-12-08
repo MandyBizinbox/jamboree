@@ -371,22 +371,46 @@ async function main(req,res){try{
   if(!adminRole(req,['owner','reviewer']))return deny(res);
   const d=await body(req);
   if(!Array.isArray(d.records)||d.records.length<1||d.records.length>500)return deny(res,422,'Import between 1 and 500 expected participants per batch.');
-  const entries=[],seen=new Set();
+  const mode=d.mode||'append';if(!['append','replace'].includes(mode))return deny(res,422,'Invalid roster import mode');
+  if(mode==='replace'&&!adminRole(req,['owner']))return deny(res);
+  const entries=[],seen=new Set(),seenNumbers=new Set();
   for(const item of d.records){
    if(!item||typeof item!=='object'||Array.isArray(item))return deny(res,422,'Invalid roster row');
    const id=normalizedId(item.identificationNumber),name=String(item.name||'').trim(),roleInput=String(item.role||'Youth Participants').trim(),role=roleInput==='Troop Scouter / Assistant Troop Scouters'?'Adult Patrol Leaders':roleInput,troop=String(item.troop||'').trim();
    const number=normalizeJamboreeNumber(item.jamboreeNumber);
    if((String(item.identificationNumber||'').trim()&&!validIdentificationNumber(String(item.identificationNumber)))||!validJamboreeNumber(number)||name.length<2||name.length>150||troop.length>100||!roles.includes(role))return deny(res,422,'Each roster row needs a participant name, valid role, and optional national ID and Jamboree Number.');
    const digest=id?identityHash(id):number?jamboreeHash(number):crypto.createHmac('sha256',IDENTITY_KEY).update('name-only:'+name.toUpperCase().replace(/\s+/g,' ')+':'+role+':'+troop).digest('hex');
-   if(seen.has(digest))return deny(res,422,'Duplicate roster identity or number within this import.');seen.add(digest);
+   if(seen.has(digest)||(number&&seenNumbers.has(number)))return deny(res,422,'Duplicate roster identity or number within this import.');seen.add(digest);if(number)seenNumbers.add(number);
    entries.push({digest,name,role,troop,jamboreeNumber:number,identificationHash:id?identityHash(id):'',maskedId:id?'***'+id.slice(-4):'Not supplied',matchMethod:id?'identity':number?'jamboree-number':'name-only'});
   }
+  const identities=new Map(db.prepare('SELECT identity_hash,registration_id FROM participant_identity').all().map(x=>[x.identity_hash,x.registration_id]));
+  const numbers=new Map(db.prepare('SELECT number_hash,registration_id FROM registration_numbers').all().map(x=>[x.number_hash,x.registration_id]));
+  const registry=db.prepare('SELECT id,reference,status FROM registrations ORDER BY id').all();
+  const byId=new Map(registry.map(x=>[x.id,x]));
+  const matched=new Set(), candidates=new Set(), summary={total:entries.length,both:0,identity:0,jamboreeNumber:0,outstanding:0,missingIdentifiers:0,conflict:0};
+  const rows=entries.map(e=>{
+   const id=identities.get(e.identificationHash),num=e.jamboreeNumber?numbers.get(jamboreeHash(e.jamboreeNumber)):null;
+   if(id)candidates.add(id);if(num)candidates.add(num);
+   const conflict=Boolean(id&&num&&id!==num)||Boolean((id||num)&&matched.has(id||num));
+   const method=conflict?'conflict':id&&num?'both':id?'identity':num?'jamboreeNumber':e.identificationHash||e.jamboreeNumber?'outstanding':'missingIdentifiers';
+   summary[method]++;
+   const registration=conflict?null:byId.get(id||num);
+   if(registration)matched.add(registration.id);
+   return {name:e.name,jamboreeNumber:e.jamboreeNumber,method,status:registration?.status||method,reference:registration?.reference||null};
+  });
+  const outside=registry.filter(x=>!candidates.has(x.id)).map(({reference,status})=>({reference,status}));
+  const old=db.prepare('SELECT identity_hash,imported_at FROM expected_participants ORDER BY identity_hash').all();
+  const token=crypto.createHmac('sha256',IDENTITY_KEY).update(JSON.stringify({mode,entries,rows,outside,old})).digest('hex');
+  if(d.preview===true)return send(res,200,{summary,rows,outside,previousCount:old.length,token});
+  if(mode==='replace'&&(d.confirmation!=='REPLACE ROSTER'||d.token!==token))return deny(res,409,'Preview the current roster and confirm replacement again.');
+  if(mode==='replace'&&(summary.conflict||summary.missingIdentifiers))return deny(res,422,'Resolve conflicting matches or missing identifiers before replacing the roster.');
   db.exec('BEGIN IMMEDIATE');
   try{
+   if(mode==='replace')db.prepare('DELETE FROM expected_participants').run();
    for(const e of entries)db.prepare('INSERT INTO expected_participants(identity_hash,encrypted_entry,imported_at) VALUES (?,?,?) ON CONFLICT(identity_hash) DO UPDATE SET encrypted_entry=excluded.encrypted_entry,imported_at=excluded.imported_at').run(e.digest,seal({name:e.name,role:e.role,troop:e.troop,jamboreeNumber:e.jamboreeNumber,identificationHash:e.identificationHash,maskedId:e.maskedId,matchMethod:e.matchMethod}),stamp());
    db.exec('COMMIT');
   }catch(err){db.exec('ROLLBACK');throw err;}
-  log(null,'roster_batch_imported',String(entries.length),adminSession(req)?.email||'');
+  log(null,mode==='replace'?'roster_replaced':'roster_batch_imported',String(entries.length),adminSession(req)?.email||'');
   return send(res,200,{imported:entries.length});
  }
  if(req.method==='GET'&&req.url==='/api/admin/patrols')return send(res,200,{patrols:activePatrols()});
