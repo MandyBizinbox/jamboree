@@ -39,6 +39,17 @@ try{await ready();await test('named CMT login, protected export, configuration a
  assert.equal(byName('Number only').reference,second.reference);
  assert.equal(byName('Unmatched example').status,'Outstanding');
  assert.equal(byName('Missing identifiers example').status,'Missing identifiers');
+ const replacement=[{name:'Final participant',identificationNumber:'9001015009004',jamboreeNumber:'TEST-WSJ-220'},{name:'Outstanding final participant',jamboreeNumber:'TEST-WSJ-999'}];
+ const [duplicateCode]=await call('/api/admin/roster',{mode:'replace',preview:true,records:[...replacement,{name:'Duplicate number',identificationNumber:'9001015009005',jamboreeNumber:'TEST-WSJ-220'}]});assert.equal(duplicateCode,422);
+ const conflictRecords=[{name:'Conflict',identificationNumber:'9001015009005',jamboreeNumber:'TEST-WSJ-220'}];
+ const [conflictCode,conflictPreview]=await call('/api/admin/roster',{mode:'replace',preview:true,records:conflictRecords});assert.equal(conflictCode,200);assert.equal(conflictPreview.summary.conflict,1);
+ const [blockedConflict]=await call('/api/admin/roster',{mode:'replace',records:conflictRecords,token:conflictPreview.token,confirmation:'REPLACE ROSTER'});assert.equal(blockedConflict,422);
+ const [previewCode,preview]=await call('/api/admin/roster',{mode:'replace',preview:true,records:replacement});assert.equal(previewCode,200);assert.equal(preview.summary.both,1);assert.equal(preview.summary.outstanding,1);assert.ok(preview.outside.some(r=>r.reference===second.reference));
+ const [,beforeReplace]=await call('/api/admin/roster');assert.equal(beforeReplace.records.length,recon.records.length);
+ const [unconfirmed]=await call('/api/admin/roster',{mode:'replace',records:replacement});assert.equal(unconfirmed,409);
+ const [replaced]=await call('/api/admin/roster',{mode:'replace',records:replacement,token:preview.token,confirmation:'REPLACE ROSTER'});assert.equal(replaced,200);
+ const [,afterReplace]=await call('/api/admin/roster');assert.equal(afterReplace.records.length,2);assert.ok(afterReplace.records.some(r=>r.reference===created.reference));
+ const [preservedCode]=await call('/api/admin/record',{reference:second.reference});assert.equal(preservedCode,200);
  let [travelSave]=await call('/api/admin/travel',{values:{CY:'Germany',DE:'2027-07-30',DF:'12:00'}});assert.equal(travelSave,200);
  let [travelGet,travelConfig]=await call('/api/admin/travel');assert.equal(travelGet,200);assert.equal(travelConfig.values.CY,'Germany');
  let [invalidTravel]=await call('/api/admin/travel',{values:{DF:'99:00'}});assert.equal(invalidTravel,422);
