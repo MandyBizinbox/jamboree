@@ -1,3 +1,4 @@
+import {migrateParticipantAccess,issueInvitation,activateInvitation,loginParticipant,participantSession,logoutParticipant,revokeAccount,editableProfileFields,requestProfileChange} from './v2/participant-access.mjs';
 import {automaticPatch,verifyMappings} from './v2/automatic-population.mjs';
 import {reviewRow,selectedPatch,safeBulkCandidate} from './v2/review.mjs';
 import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus,stageImport,bulkParticipantStatus,eligiblePolandRows} from './v2/participant-ledger.mjs';
@@ -309,6 +310,37 @@ async function main(req,res){try{
   db.prepare("UPDATE registrations SET encrypted_data=?,status='Submitted',resume_hash=?,resume_expires=?,submitted_at=?,updated_at=? WHERE id=?").run(seal(v),r.resume_hash,new Date(Date.now()+30*86400000).toISOString(),stamp(),stamp(),r.id);log(r.id,'submitted');
   return send(res,200,{submitted:true,reference:r.reference});
  }
+ if(req.url.startsWith('/api/v2/participant/')){
+  migrateParticipantAccess(db);
+  const token=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('wsj_participant='))?.slice(16)||'';
+  const cookie=(value,age)=>'wsj_participant='+value+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+age+(isProd?'; Secure':'');
+  if(req.method==='POST'&&req.url==='/api/v2/participant/activate'){
+   if(actionLimited(req,'v2_activate',8,900000))return deny(res,429,'Too many attempts');
+   const d=await body(req);
+   try{return send(res,200,activateInvitation(db,{token:d.token,password:d.password,passwordHash}));}catch{return deny(res,422,'Invalid or expired invitation, or password does not meet requirements');}
+  }
+  if(req.method==='POST'&&req.url==='/api/v2/participant/login'){
+   if(actionLimited(req,'v2_login',8,900000))return deny(res,429,'Too many attempts');
+   const d=await body(req);
+   try{const result=loginParticipant(db,{accountId:d.accountId,password:d.password,passwordCheck});logoutParticipant(db,token);return send(res,200,{ok:true},{'Set-Cookie':cookie(result.token,28800)});}catch{return deny(res,401,'Invalid credentials');}
+  }
+  if(req.method==='POST'&&req.url==='/api/v2/participant/logout'){logoutParticipant(db,token);return send(res,200,{ok:true},{'Set-Cookie':cookie('',0)});}
+  const session=participantSession(db,token);
+  if(!session)return deny(res,401,'Participant login required');
+  if(req.method==='GET'&&req.url==='/api/v2/participant/profile'){
+   const row=db.prepare('SELECT * FROM registrations WHERE id=?').get(session.registrationId);
+   const v=unseal(row.encrypted_data);migrateParticipantLedger(db);
+   const status=db.prepare('SELECT selection,attendance FROM v2_participant_status WHERE registration_id=?').get(row.id)||{selection:'Pending',attendance:'Unconfirmed'};
+   const pending=db.prepare('SELECT id,state,created_at FROM v2_profile_requests WHERE account_id=? AND registration_id=? ORDER BY id DESC LIMIT 30').all(session.accountId,row.id);
+   return send(res,200,{reference:row.reference,firstName:v.F,lastName:v.G,role:v.A,polandStatus:row.status,...status,profile:Object.fromEntries(editableProfileFields.map(k=>[k,String(v[k]??'')])),requests:pending});
+  }
+  if(req.method==='POST'&&req.url==='/api/v2/participant/profile'){
+   if(actionLimited(req,'v2_profile',20,3600000))return deny(res,429,'Too many requests');
+   const d=await body(req);
+   try{const result=requestProfileChange(db,{session,patch:d.patch,seal,unseal,validEmail});log(session.registrationId,'v2_profile_requested',String(result.id),'participant_account:'+session.accountId);return send(res,201,result);}catch{return deny(res,422,'Invalid changes or existing requests await review');}
+  }
+  return deny(res,404,'Unknown participant endpoint');
+ }
  if(req.method==='POST'&&req.url==='/api/admin/login'){
   if(actionLimited(req,'admin_login',8,900000))return deny(res,429,'Too many login attempts; retry later.');
   const dat=await body(req);const email=String(dat.email||'').trim().toLowerCase();const user=db.prepare('SELECT * FROM cmt_users WHERE email=? AND active=1').get(email);if(!user||!passwordCheck(String(dat.password||''),user.password_hash)){log(null,'cmt_login_failed','');return deny(res,401,'Invalid credentials');}
@@ -316,6 +348,21 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
+ if(req.url==='/api/admin/v2/access'&&['GET','POST'].includes(req.method)){
+  if(!adminRole(req,['owner']))return deny(res);migrateParticipantAccess(db);
+  if(req.method==='GET'){
+   const accounts=db.prepare('SELECT a.id,a.registration_id,a.kind,a.active,a.created_at,a.label_encrypted,a.password_hash IS NOT NULL AS activated,r.reference FROM v2_access_accounts a JOIN registrations r ON r.id=a.registration_id ORDER BY a.id DESC').all().map(a=>({id:a.id,registrationId:a.registration_id,kind:a.kind,active:a.active,createdAt:a.created_at,activated:a.activated,reference:a.reference,label:unseal(a.label_encrypted).label}));
+   return send(res,200,{accounts});
+  }
+  const d=await body(req),actor=adminSession(req).email;
+  try{
+   if(d.action==='revoke'){if(d.confirm!==true)return deny(res,422,'Confirmation required');const revoked=revokeAccount(db,d.accountId);log(null,'v2_access_revoked',String(d.accountId),actor);return send(res,200,{revoked});}
+   if(d.action!=='invite')return deny(res,422,'Invalid action');
+   const result=issueInvitation(db,{registrationId:d.registrationId,kind:d.kind,label:d.label,actor,seal,unseal,confirmed:d.confirm});
+   log(d.registrationId,'v2_access_invited',String(result.accountId),actor);
+   return send(res,201,result);
+  }catch{return deny(res,422,'Invalid account or invitation; verify identity and guardian authority first');}
+ }
  if(req.method==='GET'&&req.url==='/api/admin/v2/imports'){
   if(!adminRole(req,['owner']))return deny(res);
   migrateParticipantLedger(db);
