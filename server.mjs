@@ -1,3 +1,4 @@
+import {reviewRow,selectedPatch} from './v2/review.mjs';
 import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus,stageImport} from './v2/participant-ledger.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -331,6 +332,67 @@ async function main(req,res){try{
   }finally{v2ImportBusy=false;}
  }
 
+ if(req.method==='GET'&&req.url==='/api/admin/v2/review/queue'){
+  if(!adminRole(req,['owner']))return deny(res);
+  migrateParticipantLedger(db);
+  const pending=db.prepare("SELECT r.id,r.row_number,r.encrypted_source,b.source FROM v2_import_rows r JOIN v2_import_batches b ON b.id=r.batch_id WHERE r.state='Pending' ORDER BY r.id LIMIT 500").all();
+  return send(res,200,{rows:pending.map(r=>{const raw=unseal(r.encrypted_source);const v=reviewRow(r.source,raw,[]);return {id:r.id,source:r.source,rowNumber:r.row_number,firstName:v.fields.find(f=>f.key==='F')?.value||'',lastName:v.fields.find(f=>f.key==='G')?.value||''};})});
+ }
+ if(req.method==='POST'&&req.url==='/api/admin/v2/review/detail'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const d=await body(req);migrateParticipantLedger(db);
+  const row=db.prepare("SELECT r.*,b.source FROM v2_import_rows r JOIN v2_import_batches b ON b.id=r.batch_id WHERE r.id=? AND r.state='Pending'").get(Number(d.rowId));
+  if(!row)return deny(res,404,'Pending row not found');
+  const records=db.prepare('SELECT id,reference,status,encrypted_data FROM registrations').all().map(r=>({...r,values:unseal(r.encrypted_data)}));
+  const review=reviewRow(row.source,unseal(row.encrypted_source),records);
+  log(null,'v2_import_review_view',String(row.id),adminSession(req).email);
+  return send(res,200,{id:row.id,source:row.source,...review,records:review.matches.map(m=>{const r=records.find(x=>x.id===m.id);return {...m,values:Object.fromEntries(review.fields.filter(f=>Object.hasOwn(r.values,f.key)).map(f=>[f.key,r.values[f.key]]))};})});
+ }
+ if(req.method==='POST'&&req.url==='/api/admin/v2/review/resolve'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const d=await body(req);migrateParticipantLedger(db);
+  if(!Number.isSafeInteger(d.rowId)||!['link','create','ignore'].includes(d.action)||d.confirm!==true)return deny(res,422,'Explicit review confirmation required');
+  const actor=adminSession(req).email,now=stamp();
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const row=db.prepare("SELECT r.*,b.source FROM v2_import_rows r JOIN v2_import_batches b ON b.id=r.batch_id WHERE r.id=? AND r.state='Pending'").get(d.rowId);
+   if(!row)throw Error('Pending row not found');
+   if(d.action==='ignore'){
+    if(typeof d.reason!=='string'||!d.reason.trim()||d.reason.length>300)throw Error('Reason required');
+    db.prepare("UPDATE v2_import_rows SET state='Ignored' WHERE id=?").run(row.id);
+    log(null,'v2_import_ignored',String(row.id),actor);
+    db.exec('COMMIT');return send(res,200,{state:'Ignored'});
+   }
+   const records=db.prepare('SELECT id,reference,status,encrypted_data FROM registrations').all().map(r=>({...r,values:unseal(r.encrypted_data)}));
+   const review=reviewRow(row.source,unseal(row.encrypted_source),records);
+   let id;
+   if(d.action==='link'){
+    const target=records.find(r=>r.id===d.registrationId);
+    if(!target||!review.matches.some(m=>m.id===target.id))throw Error('Select a suggested candidate');
+    const patch=selectedPatch(review,d.keys||[],target.values,fieldMap);
+    // Submitted Poland answers stay immutable; supplementary data may be added.
+    if(target.status!=='Draft'&&Object.keys(patch).some(k=>!k.startsWith('extra.')))throw Error('Submitted Poland fields must use the existing correction workflow');
+    if(Object.keys(patch).length){
+     db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal({...target.values,...patch}),now,target.id);
+    }
+    id=target.id;
+   }else{
+    if(review.matches.length)throw Error('Possible duplicate: review existing candidates first');
+    const {firstName,lastName,identificationNumber,dob,role}=d;
+    if(![firstName,lastName].every(v=>typeof v==='string'&&v.trim()&&v.length<=150)||!validIdentificationNumber(identificationNumber)||!validCalendarDate(dob)||dob<'1900-01-01'||dob>'2027-07-30'||!roles.includes(role))throw Error('Verified name, ID, birth date and role required');
+    if(db.prepare('SELECT registration_id FROM participant_identity WHERE identity_hash=?').get(identityHash(identificationNumber)))throw Error('Identity already registered');
+    const values={A:role,F:firstName.trim(),G:lastName.trim(),S:identificationNumber.trim(),M:dob};
+    const patch=selectedPatch(review,d.keys||[],values,fieldMap);
+    const reference='WSJ-'+crypto.randomBytes(7).toString('hex').toUpperCase();
+    const result=db.prepare('INSERT INTO registrations(reference,resume_hash,resume_expires,status,encrypted_data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(reference,hash(crypto.randomBytes(32).toString('hex')),now,'Draft',seal({...values,...patch}),now,now);
+    id=Number(result.lastInsertRowid);
+    if(!ensureIdentity(id,values.S))throw Error('Identity conflict');
+   }
+   db.prepare("UPDATE v2_import_rows SET state='Linked',registration_id=? WHERE id=?").run(id,row.id);
+   log(id,'v2_import_'+d.action,String(row.id),actor);
+   db.exec('COMMIT');return send(res,200,{state:'Linked',registrationId:id});
+  }catch(e){db.exec('ROLLBACK');return deny(res,422,'Unable to resolve row. Check duplicate candidates, required identity fields and selected values.');}
+ }
  if(req.url==='/api/admin/v2/ledger'&&req.method==='GET'){
   if(!adminRole(req,['owner']))return deny(res);
   migrateParticipantLedger(db);
