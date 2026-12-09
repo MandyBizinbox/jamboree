@@ -1,4 +1,4 @@
-import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus} from './v2/participant-ledger.mjs';
+import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus,stageImport} from './v2/participant-ledger.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -189,9 +189,30 @@ async function exportXlsx(records){
  proc.stderr.on('data',c=>stderr+=String(c).slice(0,2000));proc.on('error',reject);proc.on('close',code=>code===0?resolve(Buffer.concat(output)):reject(Error('Export generation failed: '+stderr.slice(0,1000))));proc.stdin.end(request);
  });
 }
+let v2ImportBusy=false;
+async function parseV2Workbook(req,source){
+ const max=5*1024*1024;const chunks=[];let bytes=0;
+ for await(const chunk of req){bytes+=chunk.length;if(bytes>max){const e=Error('Workbook exceeds 5 MiB');e.status=413;throw e;}chunks.push(chunk);}
+ const raw=Buffer.concat(chunks);
+ if(!raw.length){const e=Error('Empty workbook');e.status=422;throw e;}
+ return await new Promise((resolve,reject)=>{
+  const proc=spawn('python3',[path.join(root,'v2','parse_workbook.py'),source],{cwd:root,stdio:['pipe','pipe','pipe']});
+  let size=0;const out=[];let done=false;
+  const finish=(error,value)=>{if(done)return;done=true;clearTimeout(timer);error?reject(error):resolve(value);};
+  const bad=()=>Object.assign(Error('Invalid XLSX, unsupported workbook layout or parsing limits exceeded'),{status:422});
+  const timer=setTimeout(()=>{proc.kill('SIGKILL');finish(bad());},15000);
+  proc.stdout.on('data',c=>{size+=c.length;if(size>32*1024*1024){proc.kill('SIGKILL');finish(bad());}else if(!done)out.push(c);});
+  proc.stderr.resume();proc.on('error',()=>finish(Object.assign(Error('Workbook parser unavailable'),{status:503})));
+  proc.stdin.on('error',()=>finish(bad()));
+  proc.on('close',code=>{if(code!==0)return finish(bad());try{const parsed=JSON.parse(Buffer.concat(out).toString('utf8'));if(parsed.source!==source||!Array.isArray(parsed.rows)||parsed.summary?.digest!==crypto.createHash('sha256').update(raw).digest('hex'))throw bad();finish(null,parsed);}catch{finish(bad());}});
+  proc.stdin.end(raw);
+ });
+}
 async function main(req,res){try{
  const pathname=new URL(req.url||'/', 'http://localhost').pathname.replace(/\/+$/,'')||'/';
  if(['GET','HEAD'].includes(req.method) && ['/', '/register','/cmt','/cmt/form-builder'].includes(pathname))return cacheFile(res,'index.html');
+ if(req.method==='GET'&&pathname==='/cmt/v2/imports'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-imports.html');}
+ if(req.method==='GET'&&pathname==='/v2-imports.js')return cacheFile(res,'v2-imports.js');
  if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
  if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
  if(!req.url.startsWith('/api/'))return deny(res,404,'Not found');
@@ -288,6 +309,28 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
+ if(req.method==='GET'&&req.url==='/api/admin/v2/imports'){
+  if(!adminRole(req,['owner']))return deny(res);
+  migrateParticipantLedger(db);
+  const batches=db.prepare(`SELECT b.id,b.source,b.created_at,b.created_by,COUNT(r.id) AS row_count,
+  SUM(CASE WHEN r.state='Pending' THEN 1 ELSE 0 END) AS pending_count
+  FROM v2_import_batches b LEFT JOIN v2_import_rows r ON r.batch_id=b.id GROUP BY b.id ORDER BY b.id DESC LIMIT 100`).all();
+  return send(res,200,{batches});
+ }
+ if(req.method==='POST'&&/^\/api\/admin\/v2\/imports\/(youth|adult|solidarity)$/.test(req.url)){
+  if(!adminRole(req,['owner']))return deny(res);
+  if(req.headers['content-type']!=='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')return deny(res,415,'Upload an XLSX workbook');
+  if(v2ImportBusy)return deny(res,409,'Another workbook import is in progress');
+  v2ImportBusy=true;
+  try{
+   const source=req.url.split('/').pop();
+   const parsed=await parseV2Workbook(req,source);
+   migrateParticipantLedger(db);
+   const result=stageImport(db,seal,{source,digest:parsed.summary.digest,rows:parsed.rows,actor:adminSession(req).email});
+   return send(res,result.repeated?200:201,{...result,summary:parsed.summary,stagedOnly:true});
+  }finally{v2ImportBusy=false;}
+ }
+
  if(req.url==='/api/admin/v2/ledger'&&req.method==='GET'){
   if(!adminRole(req,['owner']))return deny(res);
   migrateParticipantLedger(db);
