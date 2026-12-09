@@ -1,3 +1,4 @@
+import {migrateDocuments,setDocumentRequirement,uploadDocument,documentChecklist,reviewDocument,decryptDocument,documentTypes,maxDocumentBytes} from './v2/documents.mjs';
 import {migrateParticipantAccess,issueInvitation,activateInvitation,loginParticipant,participantSession,logoutParticipant,revokeAccount,editableProfileFields,requestProfileChange} from './v2/participant-access.mjs';
 import {automaticPatch,verifyMappings} from './v2/automatic-population.mjs';
 import {reviewRow,selectedPatch,safeBulkCandidate} from './v2/review.mjs';
@@ -212,6 +213,17 @@ async function parseV2Workbook(req,source){
   proc.stdin.end(raw);
  });
 }
+async function readDocumentBytes(req){
+ const chunks=[];let total=0;
+ for await(const c of req){total+=c.length;if(total>maxDocumentBytes)throw Object.assign(Error('Document exceeds 5 MiB'),{status:413});chunks.push(c);}
+ return Buffer.concat(chunks);
+}
+function sendPrivateDocument(res,row){
+ const bytes=decryptDocument(row,key);
+ const ext={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[row.media_type];
+ if(!ext)throw Error('Unsupported document format');
+ res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="WSJ-document-'+row.id+'.'+ext+'"','Content-Length':bytes.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",...securityHeaders()});return res.end(bytes);
+}
 async function main(req,res){try{
  const pathname=new URL(req.url||'/', 'http://localhost').pathname.replace(/\/+$/,'')||'/';
  if(['GET','HEAD'].includes(req.method) && ['/', '/register','/cmt','/cmt/form-builder'].includes(pathname))return cacheFile(res,'index.html');
@@ -225,6 +237,8 @@ async function main(req,res){try{
  if(req.method==='GET'&&pathname==='/v2-participant.js')return cacheFile(res,'v2-participant.js');
  if(req.method==='GET'&&pathname==='/cmt/v2/access'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-access.html');}
  if(req.method==='GET'&&pathname==='/v2-access.js')return cacheFile(res,'v2-access.js');
+ if(req.method==='GET'&&pathname==='/cmt/v2/documents'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-documents.html');}
+ if(req.method==='GET'&&pathname==='/v2-documents.js')return cacheFile(res,'v2-documents.js');
 
  if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
  if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
@@ -332,6 +346,28 @@ async function main(req,res){try{
   if(req.method==='POST'&&req.url==='/api/v2/participant/logout'){logoutParticipant(db,token);return send(res,200,{ok:true},{'Set-Cookie':cookie('',0)});}
   const session=participantSession(db,token);
   if(!session)return deny(res,401,'Participant login required');
+  if(req.method==='GET'&&req.url==='/api/v2/participant/documents'){
+   migrateDocuments(db);return send(res,200,{requirements:documentChecklist(db,session.registrationId,unseal)});
+  }
+  if(req.method==='POST'&&/^\/api\/v2\/participant\/documents\/[1-9][0-9]{0,9}$/.test(req.url)){
+   if(actionLimited(req,'v2_document_upload',20,3600000))return deny(res,429,'Too many uploads');
+   if(req.headers['content-type']!=='application/octet-stream')return deny(res,415,'Binary document required');
+   migrateDocuments(db);
+   const requirementId=Number(req.url.split('/').pop());
+   const bytes=await readDocumentBytes(req);
+   const current=participantSession(db,token);
+   if(!current||current.accountId!==session.accountId)return deny(res,401,'Session expired');
+   const result=uploadDocument(db,{registrationId:session.registrationId,requirementId,accountId:session.accountId,bytes,key});
+   log(session.registrationId,'v2_document_uploaded',String(result.id),'participant_account:'+session.accountId);
+   return send(res,201,result);
+  }
+  if(req.method==='GET'&&/^\/api\/v2\/participant\/documents\/[1-9][0-9]{0,9}\/download$/.test(req.url)){
+   migrateDocuments(db);const id=Number(req.url.split('/').at(-2));
+   const row=db.prepare('SELECT * FROM v2_documents WHERE id=? AND registration_id=?').get(id,session.registrationId);
+   if(!row)return deny(res,404,'Document not found');
+   log(session.registrationId,'v2_document_downloaded',String(id),'participant_account:'+session.accountId);
+   return sendPrivateDocument(res,row);
+  }
   if(req.method==='GET'&&req.url==='/api/v2/participant/profile'){
    const row=db.prepare('SELECT * FROM registrations WHERE id=?').get(session.registrationId);
    const v=unseal(row.encrypted_data);migrateParticipantLedger(db);
@@ -353,6 +389,39 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
+ if(req.url.startsWith('/api/admin/v2/documents')){
+  if(!adminRole(req,['owner']))return deny(res);migrateParticipantAccess(db);migrateDocuments(db);
+  const actor=adminSession(req).email;
+  if(req.method==='GET'&&req.url==='/api/admin/v2/documents'){
+   const pending=db.prepare("SELECT d.id,d.registration_id,d.uploaded_at,d.media_type,d.byte_count,q.label,q.kind,q.expiry_required,r.reference FROM v2_documents d JOIN v2_document_requirements q ON q.id=d.requirement_id AND q.registration_id=d.registration_id JOIN registrations r ON r.id=d.registration_id WHERE d.status='Pending' ORDER BY d.id LIMIT 500").all();
+   return send(res,200,{types:documentTypes,pending});
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/documents/checklist'){
+   const d=await body(req);if(!Number.isSafeInteger(d.registrationId))return deny(res,422,'Invalid participant');
+   return send(res,200,{requirements:documentChecklist(db,d.registrationId,unseal)});
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/documents/requirements'){
+   const d=await body(req);
+   if(d.confirm!==true||!Array.isArray(d.ids)||!d.ids.length||d.ids.length>1000||new Set(d.ids).size!==d.ids.length)return deny(res,422,'Confirm participant selection');
+   db.exec('BEGIN IMMEDIATE');
+   try{
+    for(const id of d.ids){setDocumentRequirement(db,{registrationId:id,kind:d.kind,label:d.label,required:d.required,expiryRequired:d.expiryRequired});log(id,'v2_document_requirement_changed',String(d.kind),actor);}
+    db.exec('COMMIT');return send(res,200,{updated:d.ids.length});
+   }catch(e){db.exec('ROLLBACK');return deny(res,422,'Invalid document requirement; no changes saved');}
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/documents/review'){
+   const d=await body(req);if(d.confirm!==true)return deny(res,422,'Confirm review');
+   const result=reviewDocument(db,{id:d.id,decision:d.decision,expiry:d.expiry,reason:d.reason,actor,seal});
+   log(result.registrationId,'v2_document_reviewed',String(result.id)+':'+result.status,actor);
+   return send(res,200,result);
+  }
+  if(req.method==='GET'&&/^\/api\/admin\/v2\/documents\/[1-9][0-9]{0,9}\/download$/.test(req.url)){
+   const id=Number(req.url.split('/').at(-2));const row=db.prepare('SELECT * FROM v2_documents WHERE id=?').get(id);
+   if(!row)return deny(res,404,'Document not found');
+   log(row.registration_id,'v2_document_downloaded',String(id),actor);return sendPrivateDocument(res,row);
+  }
+  return deny(res,404,'Unknown document endpoint');
+ }
  if(req.url==='/api/admin/v2/profile-requests'&&['GET','POST'].includes(req.method)){
   if(!adminRole(req,['owner']))return deny(res);migrateParticipantAccess(db);
   if(req.method==='GET'){
