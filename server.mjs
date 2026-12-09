@@ -1,3 +1,4 @@
+import {migrateFlights,saveFlight,flightCatalogue,assignFlights,itinerary,polandFlightFields} from './v2/flights.mjs';
 import {migrateFinance,postFinanceEntries,reverseFinanceEntry,financeStatement,submitPaymentClaim,reviewPaymentClaim,entryKinds} from './v2/finance.mjs';
 import {migrateDocuments,setDocumentRequirement,uploadDocument,documentChecklist,reviewDocument,decryptDocument,documentTypes,maxDocumentBytes} from './v2/documents.mjs';
 import {migrateParticipantAccess,issueInvitation,activateInvitation,loginParticipant,participantSession,logoutParticipant,revokeAccount,editableProfileFields,requestProfileChange} from './v2/participant-access.mjs';
@@ -179,13 +180,14 @@ function travelDefaults(){return JSON.parse(db.prepare("SELECT setting_value FRO
 function travelValues(raw){const defaults=travelDefaults();return Object.fromEntries(travelColumns.map(c=>[c,String(raw[c]||defaults[c]||'')]));}
 function validTravel(c,v){return typeof v==='string'&&v.length<200&&(!v||(['DE','DK'].includes(c)?validCalendarDate(v):['DF','DL'].includes(c)?/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(v):true));}
 async function exportXlsx(records){
+ migrateFlights(db);
  const rows=records.map(r=>{const raw=unseal(r.encrypted_data);const v={...normalize(raw)};if(raw.CY!==undefined)v.CY=raw.CY;
- Object.assign(v,travelValues(raw));v.E=String(raw.E||'');
+ Object.assign(v,travelValues(raw));const flightPatch=r.id?polandFlightFields(itinerary(db,r.id,unseal)):{};Object.assign(v,flightPatch);v.E=String(raw.E||'');
  if(raw['form_only.passport_pending']===true){v.BY='PENDING';v.BZ='';v.CA='';}
  if(v.AF==='Other'&&raw['form_only.native_language_other'])v.AF=raw['form_only.native_language_other'];
  if(v.BP==='Other'&&raw['form_only.guardian_language_other'])v.BP=raw['form_only.guardian_language_other'];
  for(const c of columns.slice(columns.indexOf('DB'),columns.indexOf('DN')+1))if(!travelColumns.includes(c)&&raw[c]!==undefined)v[c]=raw[c];
- for(const [datecol,timecol] of [['DE','DF'],['DK','DL']]){const converted=polishDateTimeFromSouthAfrica(v[datecol],v[timecol]);if(converted){v[datecol]=converted.date;v[timecol]=converted.time;}}
+ for(const [datecol,timecol] of [['DE','DF'],['DK','DL']]){if(Object.hasOwn(flightPatch,datecol))continue;const converted=polishDateTimeFromSouthAfrica(v[datecol],v[timecol]);if(converted){v[datecol]=converted.date;v[timecol]=converted.time;}}
  const out={};for(const col of columns){let value=v[col]??'';const f=fieldMap[col];if(f.options?.length){const selected=f.options.find(o=>o.label===value);if(selected)value=process.env.EXPORT_DROPDOWN_MODE==='uuid'?selected.export_key:selected.label;}
  out[col]=String(value);}
  return out;});
@@ -242,6 +244,8 @@ async function main(req,res){try{
  if(req.method==='GET'&&pathname==='/v2-documents.js')return cacheFile(res,'v2-documents.js');
  if(req.method==='GET'&&pathname==='/cmt/v2/finance'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-finance.html');}
  if(req.method==='GET'&&pathname==='/v2-finance.js')return cacheFile(res,'v2-finance.js');
+ if(req.method==='GET'&&pathname==='/cmt/v2/flights'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-flights.html');}
+ if(req.method==='GET'&&pathname==='/v2-flights.js')return cacheFile(res,'v2-flights.js');
 
  if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
  if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
@@ -349,6 +353,9 @@ async function main(req,res){try{
   if(req.method==='POST'&&req.url==='/api/v2/participant/logout'){logoutParticipant(db,token);return send(res,200,{ok:true},{'Set-Cookie':cookie('',0)});}
   const session=participantSession(db,token);
   if(!session)return deny(res,401,'Participant login required');
+  if(req.method==='GET'&&req.url==='/api/v2/participant/flights'){
+   migrateFlights(db);return send(res,200,{trips:itinerary(db,session.registrationId,unseal).filter(t=>t.state==='Confirmed')});
+  }
   if(req.url==='/api/v2/participant/finance'&&['GET','POST'].includes(req.method)){
    migrateDocuments(db);migrateFinance(db);
    if(req.method==='GET')return send(res,200,financeStatement(db,session.registrationId,unseal));
@@ -403,6 +410,33 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
+ if(req.url.startsWith('/api/admin/v2/flights')){
+  if(!adminRole(req,['owner']))return deny(res);migrateParticipantLedger(db);migrateFlights(db);
+  const actor=adminSession(req).email;
+  if(req.method==='GET'&&req.url==='/api/admin/v2/flights'){
+   const participants=listParticipantLedger(db,unseal).map(p=>({...p,trips:itinerary(db,p.id,unseal)}));
+   return send(res,200,{flights:flightCatalogue(db,unseal),participants});
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/flights/save'){
+   const d=await body(req);if(d.confirm!==true)return deny(res,422,'Confirm flight details');
+   const result=saveFlight(db,d,{seal,actor});log(null,'v2_flight_saved',String(result.id),actor);return send(res,200,result);
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/flights/assign'){
+   const d=await body(req);if(d.confirm!==true)return deny(res,422,'Confirm flight assignment');
+   const result=assignFlights(db,{ids:d.ids,direction:d.direction,flightId:d.flightId,bookingState:d.bookingState,bookingReference:d.bookingReference,actor,seal});
+   return send(res,200,result);
+  }
+  if(req.method==='GET'&&/^\/api\/admin\/v2\/flights\/[1-9][0-9]{0,9}\/manifest$/.test(req.url)){
+   const id=Number(req.url.split('/').at(-2)),flight=flightCatalogue(db,unseal).find(f=>f.id===id);
+   if(!flight)return deny(res,404,'Flight not found');
+   const rows=listParticipantLedger(db,unseal).flatMap(p=>itinerary(db,p.id,unseal).filter(t=>t.flightId===id).map(t=>[p.firstName,p.lastName,p.jamboreeNumber,p.role,p.patrol,p.attendance,t.bookingState,t.bookingReference]));
+   const csvCell=v=>'"'+String(v??'').replace(/^[\s]*[=+@-]/,"' if(req.url.startsWith('/api/admin/v2/finance')){").replace(/"/g,'""')+'"';
+   const csv=[['First name','Surname','Jamboree number','Role','Patrol','Attendance','Booking status','Booking reference'],...rows].map(r=>r.map(csvCell).join(',')).join('\r\n');
+   log(null,'v2_flight_manifest_downloaded',String(id),actor);
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="WSJ-flight-'+id+'-manifest.csv"','Cache-Control':'no-store',...securityHeaders()});return res.end(csv);
+  }
+  return deny(res,404,'Unknown flight endpoint');
+ }
  if(req.url.startsWith('/api/admin/v2/finance')){
   if(!adminRole(req,['owner']))return deny(res);migrateParticipantLedger(db);migrateParticipantAccess(db);migrateDocuments(db);migrateFinance(db);
   const actor=adminSession(req).email;
@@ -988,7 +1022,7 @@ async function main(req,res){try{
   if(!rows.length)return deny(res,422,'No Poland-approved registrations with confirmed attendance available');
   const buffer=await exportXlsx(rows);
   const sha=crypto.createHash('sha256').update(buffer).digest('hex');
-  const snapshot=JSON.stringify(rows.map(r=>({id:r.id,updated:r.updated_at,participationUpdated:r.participation_updated_at})));
+  const snapshot=JSON.stringify(rows.map(r=>({id:r.id,updated:r.updated_at,participationUpdated:r.participation_updated_at,flightRevision:hash(JSON.stringify(itinerary(db,r.id,unseal)))})));
   const actor=adminSession(req)?.email||'';
   const batch=db.prepare('INSERT INTO export_batches(created_at,created_by,record_snapshot,sha256) VALUES (?,?,?,?)').run(stamp(),actor,snapshot,sha);
   db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','Prepared batch #'+batch.lastInsertRowid+'; awaiting confirmed delivery');
@@ -1005,13 +1039,14 @@ async function main(req,res){try{
   if(!batch)return deny(res,404,'Export batch not found');
   if(batch.confirmed_at)return deny(res,409,'Export batch already confirmed');
   migrateParticipantLedger(db);
+  migrateFlights(db);
   const snapshot=JSON.parse(batch.record_snapshot);
   if(!Array.isArray(snapshot)||!snapshot.length)return deny(res,422,'Empty export batch');
   db.exec('BEGIN IMMEDIATE');
   try{
    for(const row of snapshot){
     const current=db.prepare('SELECT r.status,r.updated_at,s.selection,s.attendance,s.updated_at AS participation_updated_at FROM registrations r LEFT JOIN v2_participant_status s ON s.registration_id=r.id WHERE r.id=?').get(row.id);
-    if(!current||current.status!=='Approved'||current.updated_at!==row.updated||current.selection!=='Approved'||current.attendance!=='Confirmed'||current.participation_updated_at!==row.participationUpdated){
+    if(!current||current.status!=='Approved'||current.updated_at!==row.updated||current.selection!=='Approved'||current.attendance!=='Confirmed'||current.participation_updated_at!==row.participationUpdated||row.flightRevision!==hash(JSON.stringify(itinerary(db,row.id,unseal)))){
      db.exec('ROLLBACK');
      return deny(res,409,'A participant changed after the export was generated. Prepare a fresh batch.');
     }
