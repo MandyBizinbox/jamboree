@@ -1006,7 +1006,7 @@ async function main(req,res){try{
   const allowed=['Draft','Submitted','Needs correction','Approved','Exported'];
   const statuses=dat.statuses===undefined?['Submitted','Approved','Exported']:dat.statuses;
   if(!Array.isArray(statuses)||!statuses.length||statuses.length>allowed.length||statuses.some(x=>!allowed.includes(x))||new Set(statuses).size!==statuses.length)return deny(res,422,'Select at least one valid registration status');
-  const rows=db.prepare('SELECT encrypted_data FROM registrations WHERE status IN ('+statuses.map(()=>'?').join(',')+') ORDER BY id').all(...statuses);
+  const rows=db.prepare('SELECT id,encrypted_data FROM registrations WHERE status IN ('+statuses.map(()=>'?').join(',')+') ORDER BY id').all(...statuses);
   if(!rows.length)return deny(res,422,'No registrations match the selected statuses');
   const buffer=await exportXlsx(rows);
   db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','Registration Excel download: '+statuses.join(', '));
@@ -1020,9 +1020,11 @@ async function main(req,res){try{
   migrateParticipantLedger(db);
   const rows=eligiblePolandRows(db);
   if(!rows.length)return deny(res,422,'No Poland-approved registrations with confirmed attendance available');
+  migrateFlights(db);
+  const snapshot=JSON.stringify(rows.map(r=>({id:r.id,updated:r.updated_at,participationUpdated:r.participation_updated_at,flightRevision:hash(JSON.stringify(itinerary(db,r.id,unseal)))})));
   const buffer=await exportXlsx(rows);
   const sha=crypto.createHash('sha256').update(buffer).digest('hex');
-  const snapshot=JSON.stringify(rows.map(r=>({id:r.id,updated:r.updated_at,participationUpdated:r.participation_updated_at,flightRevision:hash(JSON.stringify(itinerary(db,r.id,unseal)))})));
+  
   const actor=adminSession(req)?.email||'';
   const batch=db.prepare('INSERT INTO export_batches(created_at,created_by,record_snapshot,sha256) VALUES (?,?,?,?)').run(stamp(),actor,snapshot,sha);
   db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','Prepared batch #'+batch.lastInsertRowid+'; awaiting confirmed delivery');
