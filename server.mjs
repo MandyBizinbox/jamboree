@@ -1,3 +1,4 @@
+import {migrateTravelGroups,saveTravelGroup,assignTravelGroup,travelGroups,participantGroups} from './v2/travel-groups.mjs';
 import {migrateFlights,saveFlight,flightCatalogue,assignFlights,itinerary,polandFlightFields} from './v2/flights.mjs';
 import {migrateFinance,postFinanceEntries,reverseFinanceEntry,financeStatement,submitPaymentClaim,reviewPaymentClaim,entryKinds} from './v2/finance.mjs';
 import {migrateDocuments,setDocumentRequirement,uploadDocument,documentChecklist,reviewDocument,decryptDocument,documentTypes,maxDocumentBytes} from './v2/documents.mjs';
@@ -246,6 +247,8 @@ async function main(req,res){try{
  if(req.method==='GET'&&pathname==='/v2-finance.js')return cacheFile(res,'v2-finance.js');
  if(req.method==='GET'&&pathname==='/cmt/v2/flights'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-flights.html');}
  if(req.method==='GET'&&pathname==='/v2-flights.js')return cacheFile(res,'v2-flights.js');
+ if(req.method==='GET'&&pathname==='/cmt/v2/travel-groups'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-travel-groups.html');}
+ if(req.method==='GET'&&pathname==='/v2-travel-groups.js')return cacheFile(res,'v2-travel-groups.js');
 
  if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
  if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
@@ -353,6 +356,9 @@ async function main(req,res){try{
   if(req.method==='POST'&&req.url==='/api/v2/participant/logout'){logoutParticipant(db,token);return send(res,200,{ok:true},{'Set-Cookie':cookie('',0)});}
   const session=participantSession(db,token);
   if(!session)return deny(res,401,'Participant login required');
+  if(req.method==='GET'&&req.url==='/api/v2/participant/travel-groups'){
+   migrateTravelGroups(db);return send(res,200,{groups:participantGroups(db,session.registrationId,unseal).filter(g=>g.state==='Confirmed')});
+  }
   if(req.method==='GET'&&req.url==='/api/v2/participant/flights'){
    migrateFlights(db);return send(res,200,{trips:itinerary(db,session.registrationId,unseal).filter(t=>t.state==='Confirmed')});
   }
@@ -410,6 +416,30 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
+ if(req.url.startsWith('/api/admin/v2/travel-groups')){
+  if(!adminRole(req,['owner']))return deny(res);migrateParticipantLedger(db);migrateTravelGroups(db);
+  const actor=adminSession(req).email;
+  if(req.method==='GET'&&req.url==='/api/admin/v2/travel-groups'){
+   return send(res,200,{groups:travelGroups(db,unseal),participants:listParticipantLedger(db,unseal).map(p=>({...p,groups:participantGroups(db,p.id,unseal)}))});
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/travel-groups/save'){
+   const d=await body(req);if(d.confirm!==true)return deny(res,422,'Confirm group details');
+   return send(res,200,saveTravelGroup(db,d,{seal,actor}));
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/travel-groups/assign'){
+   const d=await body(req);if(d.confirm!==true)return deny(res,422,'Confirm group assignment');
+   return send(res,200,assignTravelGroup(db,{ids:d.ids,scope:d.scope,groupId:d.groupId,memberRole:d.memberRole,actor,unseal}));
+  }
+  if(req.method==='GET'&&/^\/api\/admin\/v2\/travel-groups\/[1-9][0-9]{0,9}\/manifest$/.test(req.url)){
+   const id=Number(req.url.split('/').at(-2));if(!db.prepare('SELECT id FROM v2_travel_groups WHERE id=?').get(id))return deny(res,404,'Group not found');
+   const rows=listParticipantLedger(db,unseal).flatMap(p=>participantGroups(db,p.id,unseal).filter(g=>g.id===id).map(g=>[p.firstName,p.lastName,p.jamboreeNumber,p.role,p.patrol,p.attendance,g.memberRole]));
+   const cell=v=>'"'+String(v??'').replace(/^[\s]*[=+@-]/,"' if(req.url.startsWith('/api/admin/v2/flights')){").replace(/"/g,'""')+'"';
+   const csv=[['First name','Surname','Jamboree number','Role','Patrol','Attendance','Group role'],...rows].map(row=>row.map(cell).join(',')).join('\r\n');
+   log(null,'v2_travel_manifest_downloaded',String(id),actor);
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="WSJ-travel-group-'+id+'.csv"','Cache-Control':'no-store',...securityHeaders()});return res.end(csv);
+  }
+  return deny(res,404,'Unknown travel group endpoint');
+ }
  if(req.url.startsWith('/api/admin/v2/flights')){
   if(!adminRole(req,['owner']))return deny(res);migrateParticipantLedger(db);migrateFlights(db);
   const actor=adminSession(req).email;
