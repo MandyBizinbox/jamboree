@@ -1,4 +1,4 @@
-import {reviewRow,selectedPatch} from './v2/review.mjs';
+import {reviewRow,selectedPatch,safeBulkCandidate} from './v2/review.mjs';
 import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus,stageImport,bulkParticipantStatus,eligiblePolandRows} from './v2/participant-ledger.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -336,6 +336,29 @@ async function main(req,res){try{
   }finally{v2ImportBusy=false;}
  }
 
+ if(req.method==='POST'&&req.url==='/api/admin/v2/review/bulk'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const d=await body(req);migrateParticipantLedger(db);
+  if(!['preview','apply'].includes(d.mode))return deny(res,422,'Invalid mode');
+  const build=()=>{
+   const records=db.prepare('SELECT id,reference,status,encrypted_data FROM registrations').all().map(r=>({...r,values:unseal(r.encrypted_data)}));
+   const pending=db.prepare("SELECT r.id,r.row_number,r.encrypted_source,b.source FROM v2_import_rows r JOIN v2_import_batches b ON b.id=r.batch_id WHERE r.state='Pending' ORDER BY r.id LIMIT 500").all();
+   return pending.flatMap(r=>{const m=safeBulkCandidate(r.source,unseal(r.encrypted_source),records);return m?[{rowId:r.id,source:r.source,rowNumber:r.row_number,...m}]:[];});
+  };
+  const signature=rows=>crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  if(d.mode==='preview'){const rows=build();return send(res,200,{rows,signature:signature(rows)});}
+  if(d.confirm!==true||typeof d.signature!=='string')return deny(res,422,'Confirm the preview');
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const rows=build();
+   if(signature(rows)!==d.signature){db.exec('ROLLBACK');return deny(res,409,'Candidates changed; refresh preview');}
+   for(const r of rows){
+    db.prepare("UPDATE v2_import_rows SET state='Linked',registration_id=? WHERE id=? AND state='Pending'").run(r.registrationId,r.rowId);
+    log(r.registrationId,'v2_import_bulk_link',String(r.rowId),adminSession(req).email);
+   }
+   db.exec('COMMIT');return send(res,200,{linked:rows.length});
+  }catch(e){db.exec('ROLLBACK');return deny(res,422,'Bulk reconciliation failed; no changes made');}
+ }
  if(req.method==='GET'&&req.url==='/api/admin/v2/review/queue'){
   if(!adminRole(req,['owner']))return deny(res);
   migrateParticipantLedger(db);
