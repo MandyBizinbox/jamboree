@@ -214,6 +214,8 @@ async function main(req,res){try{
  if(['GET','HEAD'].includes(req.method) && ['/', '/register','/cmt','/cmt/form-builder'].includes(pathname))return cacheFile(res,'index.html');
  if(req.method==='GET'&&pathname==='/cmt/v2/imports'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-imports.html');}
  if(req.method==='GET'&&pathname==='/v2-imports.js')return cacheFile(res,'v2-imports.js');
+ if(req.method==='GET'&&pathname==='/cmt/v2/review'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-review.html');}
+ if(req.method==='GET'&&pathname==='/v2-review.js')return cacheFile(res,'v2-review.js');
  if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
  if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
  if(!req.url.startsWith('/api/'))return deny(res,404,'Not found');
