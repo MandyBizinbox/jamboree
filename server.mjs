@@ -221,6 +221,11 @@ async function main(req,res){try{
  if(req.method==='GET'&&pathname==='/v2-review.js')return cacheFile(res,'v2-review.js');
  if(req.method==='GET'&&pathname==='/cmt/v2/ledger'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-ledger.html');}
  if(req.method==='GET'&&pathname==='/v2-ledger.js')return cacheFile(res,'v2-ledger.js');
+ if(req.method==='GET'&&pathname==='/participant')return cacheFile(res,'v2-participant.html');
+ if(req.method==='GET'&&pathname==='/v2-participant.js')return cacheFile(res,'v2-participant.js');
+ if(req.method==='GET'&&pathname==='/cmt/v2/access'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-access.html');}
+ if(req.method==='GET'&&pathname==='/v2-access.js')return cacheFile(res,'v2-access.js');
+
  if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
  if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
  if(!req.url.startsWith('/api/'))return deny(res,404,'Not found');
@@ -312,7 +317,7 @@ async function main(req,res){try{
  }
  if(req.url.startsWith('/api/v2/participant/')){
   migrateParticipantAccess(db);
-  const token=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('wsj_participant='))?.slice(16)||'';
+  const token=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('wsj_participant='))?.slice('wsj_participant='.length)||'';
   const cookie=(value,age)=>'wsj_participant='+value+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+age+(isProd?'; Secure':'');
   if(req.method==='POST'&&req.url==='/api/v2/participant/activate'){
    if(actionLimited(req,'v2_activate',8,900000))return deny(res,429,'Too many attempts');
@@ -348,6 +353,33 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
+ if(req.url==='/api/admin/v2/profile-requests'&&['GET','POST'].includes(req.method)){
+  if(!adminRole(req,['owner']))return deny(res);migrateParticipantAccess(db);
+  if(req.method==='GET'){
+   const rows=db.prepare("SELECT q.*,r.reference,r.encrypted_data,r.status,a.label_encrypted,a.kind,a.active FROM v2_profile_requests q JOIN registrations r ON r.id=q.registration_id JOIN v2_access_accounts a ON a.id=q.account_id AND a.registration_id=q.registration_id WHERE q.state='Pending' ORDER BY q.id LIMIT 500").all();
+   return send(res,200,{requests:rows.map(q=>{const values=unseal(q.encrypted_data),patch=unseal(q.encrypted_patch);return {id:q.id,reference:q.reference,name:[values.F,values.G].filter(Boolean).join(' '),label:unseal(q.label_encrypted).label,kind:q.kind,active:Boolean(q.active),status:q.status,createdAt:q.created_at,stale:hash(q.encrypted_data)!==q.base_revision,patch,current:Object.fromEntries(Object.keys(patch).map(k=>[k,values[k]??'']))};})});
+  }
+  const d=await body(req);if(!Number.isSafeInteger(d.id)||!['accept','reject'].includes(d.action)||d.confirm!==true)return deny(res,422,'Explicit review confirmation required');
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const q=db.prepare("SELECT q.*,a.active FROM v2_profile_requests q JOIN v2_access_accounts a ON a.id=q.account_id AND a.registration_id=q.registration_id WHERE q.id=? AND q.state='Pending'").get(d.id);
+   if(!q)throw Error('Request not found');
+   const row=db.prepare('SELECT * FROM registrations WHERE id=?').get(q.registration_id);
+   if(!row)throw Error('Participant missing');
+   if(d.action==='accept'){
+    if(!q.active||hash(row.encrypted_data)!==q.base_revision)throw Error('Stale or revoked request');
+    const patch=unseal(q.encrypted_patch);
+    if(!Object.keys(patch).length||Object.entries(patch).some(([k,v])=>!editableProfileFields.includes(k)||typeof v!=='string'||v.length>300))throw Error('Invalid stored patch');
+    let values=unseal(row.encrypted_data);
+    if(row.status!=='Draft'&&row.status!=='Needs correction'&&Object.keys(patch).some(k=>!k.startsWith('extra.')))values=reopenRegistration(row,adminSession(req).email,false);
+    db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal({...values,...patch}),stamp(),row.id);
+   }
+   const state=d.action==='accept'?'Accepted':'Rejected';
+   db.prepare('UPDATE v2_profile_requests SET state=? WHERE id=?').run(state,q.id);
+   log(row.id,'v2_profile_'+state.toLowerCase(),String(q.id),adminSession(req).email);
+   db.exec('COMMIT');return send(res,200,{state});
+  }catch(e){db.exec('ROLLBACK');return deny(res,409,'Request cannot be resolved. Refresh the queue; stale or revoked requests must be rejected and resubmitted.');}
+ }
  if(req.url==='/api/admin/v2/access'&&['GET','POST'].includes(req.method)){
   if(!adminRole(req,['owner']))return deny(res);migrateParticipantAccess(db);
   if(req.method==='GET'){
