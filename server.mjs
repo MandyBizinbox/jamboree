@@ -140,7 +140,7 @@ function adminSession(req){const token=adminCookie(req);if(!token||token.length!
 function adminValid(req){return Boolean(adminSession(req));}
 function adminRole(req,allowed){const user=adminSession(req);return user&&allowed.includes(user.role);}
 const medicalColumns=new Set([...columns.slice(columns.indexOf('EC'),columns.indexOf('GO')+1),'Q',...columns.slice(columns.indexOf('AW'),columns.indexOf('BC')+1)]);
-function redactRecord(data,privileged){if(privileged)return data;const copy={...data};for(const col of medicalColumns)delete copy[col];for(const k of Object.keys(copy))if(k.startsWith('form_only.')&&/healthcare|mobility|disability|medication/i.test(k))delete copy[k];return copy;}
+function redactRecord(data,privileged){const copy={...data};for(const k of Object.keys(copy))if(k.startsWith('extra.'))delete copy[k];if(privileged)return copy;for(const col of medicalColumns)delete copy[col];for(const k of Object.keys(copy))if(k.startsWith('form_only.')&&/healthcare|mobility|disability|medication/i.test(k))delete copy[k];return copy;}
 const attempts=new Map();function throttle(req){const proxyLoopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);const forwarded=String(req.headers['x-real-ip']||'');const ip=proxyLoopback&&/^[0-9a-fA-F:.]+$/.test(forwarded)?forwarded:(req.socket.remoteAddress||'unknown');const now=Date.now();const old=attempts.get(ip)||{count:0,ts:now};if(now-old.ts>60000){old.count=0;old.ts=now;}old.count++;attempts.set(ip,old);if(attempts.size>10000){for(const [k,v] of attempts)if(now-v.ts>60000)attempts.delete(k);}return old.count>300;}
 const endpointAttempts=new Map();
 function actionLimited(req,action,max,period){
@@ -364,6 +364,7 @@ async function main(req,res){try{
    if(d.action==='ignore'){
     if(typeof d.reason!=='string'||!d.reason.trim()||d.reason.length>300)throw Error('Reason required');
     db.prepare("UPDATE v2_import_rows SET state='Ignored' WHERE id=?").run(row.id);
+    db.prepare('UPDATE v2_import_rows SET encrypted_source=? WHERE id=?').run(seal({...unseal(row.encrypted_source),_review_reason:d.reason.trim()}),row.id);
     log(null,'v2_import_ignored',String(row.id),actor);
     db.exec('COMMIT');return send(res,200,{state:'Ignored'});
    }
