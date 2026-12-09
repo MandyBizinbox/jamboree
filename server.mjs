@@ -1,3 +1,4 @@
+import {automaticPatch,verifyMappings} from './v2/automatic-population.mjs';
 import {reviewRow,selectedPatch,safeBulkCandidate} from './v2/review.mjs';
 import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus,stageImport,bulkParticipantStatus,eligiblePolandRows} from './v2/participant-ledger.mjs';
 import http from 'node:http';
@@ -12,6 +13,7 @@ import {polishDateTimeFromSouthAfrica} from './timezone.mjs';
 import {columns,fieldMap,publicSchema,normalize,validatePublicSection,validateAll,assertSchema,validEmail,validCalendarDate,validIdentificationNumber,recordCompletion,options} from './rules.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 assertSchema();
+verifyMappings(fieldMap);
 const PORT=Number(process.env.PORT||3000);const HOST=process.env.HOST||'127.0.0.1';
 const isProd=process.env.NODE_ENV!=='test';
 const DATA_DIR=process.env.DATA_DIR||path.join(root,'data');fs.mkdirSync(DATA_DIR,{recursive:true,mode:0o700});
@@ -343,7 +345,7 @@ async function main(req,res){try{
   const build=()=>{
    const records=db.prepare('SELECT id,reference,status,encrypted_data FROM registrations').all().map(r=>({...r,values:unseal(r.encrypted_data)}));
    const pending=db.prepare("SELECT r.id,r.row_number,r.encrypted_source,b.source FROM v2_import_rows r JOIN v2_import_batches b ON b.id=r.batch_id WHERE r.state='Pending' ORDER BY r.id LIMIT 500").all();
-   return pending.flatMap(r=>{const m=safeBulkCandidate(r.source,unseal(r.encrypted_source),records);return m?[{rowId:r.id,source:r.source,rowNumber:r.row_number,...m}]:[];});
+   return pending.flatMap(r=>{const m=safeBulkCandidate(r.source,unseal(r.encrypted_source),records);if(!m)return [];const target=records.find(t=>t.id===m.registrationId);const proposal=automaticPatch(r.source,unseal(r.encrypted_source),target.values,fieldMap,{draft:target.status==='Draft'});return [{rowId:r.id,source:r.source,rowNumber:r.row_number,...m,patchKeys:Object.keys(proposal.patch),reviewCount:proposal.review.length,revision:crypto.createHash('sha256').update(target.encrypted_data).digest('hex')}];});
   };
   const signature=rows=>crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
   if(d.mode==='preview'){const rows=build();return send(res,200,{rows,signature:signature(rows)});}
@@ -353,8 +355,13 @@ async function main(req,res){try{
    const rows=build();
    if(signature(rows)!==d.signature){db.exec('ROLLBACK');return deny(res,409,'Candidates changed; refresh preview');}
    for(const r of rows){
+    const target=db.prepare('SELECT * FROM registrations WHERE id=?').get(r.registrationId);
+    const sourceRow=db.prepare('SELECT encrypted_source FROM v2_import_rows WHERE id=?').get(r.rowId);
+    const values=unseal(target.encrypted_data);
+    const proposal=automaticPatch(r.source,unseal(sourceRow.encrypted_source),values,fieldMap,{draft:target.status==='Draft'});
+    if(Object.keys(proposal.patch).length)db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal({...values,...proposal.patch}),stamp(),target.id);
     db.prepare("UPDATE v2_import_rows SET state='Linked',registration_id=? WHERE id=? AND state='Pending'").run(r.registrationId,r.rowId);
-    log(r.registrationId,'v2_import_bulk_link',String(r.rowId),adminSession(req).email);
+    log(r.registrationId,'v2_import_bulk_link',String(r.rowId)+'; populated '+Object.keys(proposal.patch).join(',')+'; review '+proposal.review.length,adminSession(req).email);
    }
    db.exec('COMMIT');return send(res,200,{linked:rows.length});
   }catch(e){db.exec('ROLLBACK');return deny(res,422,'Bulk reconciliation failed; no changes made');}
