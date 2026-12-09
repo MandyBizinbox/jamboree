@@ -1,5 +1,5 @@
 import {reviewRow,selectedPatch} from './v2/review.mjs';
-import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus,stageImport} from './v2/participant-ledger.mjs';
+import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus,stageImport,bulkParticipantStatus,eligiblePolandRows} from './v2/participant-ledger.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -216,6 +216,8 @@ async function main(req,res){try{
  if(req.method==='GET'&&pathname==='/v2-imports.js')return cacheFile(res,'v2-imports.js');
  if(req.method==='GET'&&pathname==='/cmt/v2/review'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-review.html');}
  if(req.method==='GET'&&pathname==='/v2-review.js')return cacheFile(res,'v2-review.js');
+ if(req.method==='GET'&&pathname==='/cmt/v2/ledger'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-ledger.html');}
+ if(req.method==='GET'&&pathname==='/v2-ledger.js')return cacheFile(res,'v2-ledger.js');
  if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
  if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
  if(!req.url.startsWith('/api/'))return deny(res,404,'Not found');
@@ -399,6 +401,13 @@ async function main(req,res){try{
   if(!adminRole(req,['owner']))return deny(res);
   migrateParticipantLedger(db);
   return send(res,200,{participants:listParticipantLedger(db,unseal)});
+ }
+ if(req.url==='/api/admin/v2/status/bulk'&&req.method==='POST'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const d=await body(req);if(d.confirm!==true)return deny(res,422,'Explicit confirmation required');
+  migrateParticipantLedger(db);
+  try{return send(res,200,bulkParticipantStatus(db,{ids:d.ids,selection:d.selection,attendance:d.attendance,actor:adminSession(req).email}));}
+  catch(e){return deny(res,422,'Bulk decision rejected; no records changed. Check selection and attendance compatibility.');}
  }
  if(req.url==='/api/admin/v2/status'&&req.method==='POST'){
   if(!adminRole(req,['owner']))return deny(res);
@@ -754,11 +763,12 @@ async function main(req,res){try{
   if(!adminRole(req,['owner','exporter']))return deny(res);
   await body(req);
   if(process.env.EXPORT_VERIFIED!=='yes')return deny(res,409,'Production export awaits confirmation of Poland importer dropdown value format.');
-  const rows=db.prepare("SELECT id,updated_at,encrypted_data FROM registrations WHERE status='Approved' ORDER BY id").all();
-  if(!rows.length)return deny(res,422,'No approved registrations available');
+  migrateParticipantLedger(db);
+  const rows=eligiblePolandRows(db);
+  if(!rows.length)return deny(res,422,'No Poland-approved registrations with confirmed attendance available');
   const buffer=await exportXlsx(rows);
   const sha=crypto.createHash('sha256').update(buffer).digest('hex');
-  const snapshot=JSON.stringify(rows.map(r=>({id:r.id,updated:r.updated_at})));
+  const snapshot=JSON.stringify(rows.map(r=>({id:r.id,updated:r.updated_at,participationUpdated:r.participation_updated_at})));
   const actor=adminSession(req)?.email||'';
   const batch=db.prepare('INSERT INTO export_batches(created_at,created_by,record_snapshot,sha256) VALUES (?,?,?,?)').run(stamp(),actor,snapshot,sha);
   db.prepare('INSERT INTO export_runs(created_at,record_count,mode,note) VALUES (?,?,?,?)').run(stamp(),rows.length,process.env.EXPORT_DROPDOWN_MODE||'label','Prepared batch #'+batch.lastInsertRowid+'; awaiting confirmed delivery');
@@ -774,13 +784,14 @@ async function main(req,res){try{
   const batch=db.prepare('SELECT * FROM export_batches WHERE id=?').get(batchId);
   if(!batch)return deny(res,404,'Export batch not found');
   if(batch.confirmed_at)return deny(res,409,'Export batch already confirmed');
+  migrateParticipantLedger(db);
   const snapshot=JSON.parse(batch.record_snapshot);
   if(!Array.isArray(snapshot)||!snapshot.length)return deny(res,422,'Empty export batch');
   db.exec('BEGIN IMMEDIATE');
   try{
    for(const row of snapshot){
-    const current=db.prepare('SELECT status,updated_at FROM registrations WHERE id=?').get(row.id);
-    if(!current||current.status!=='Approved'||current.updated_at!==row.updated){
+    const current=db.prepare('SELECT r.status,r.updated_at,s.selection,s.attendance,s.updated_at AS participation_updated_at FROM registrations r LEFT JOIN v2_participant_status s ON s.registration_id=r.id WHERE r.id=?').get(row.id);
+    if(!current||current.status!=='Approved'||current.updated_at!==row.updated||current.selection!=='Approved'||current.attendance!=='Confirmed'||current.participation_updated_at!==row.participationUpdated){
      db.exec('ROLLBACK');
      return deny(res,409,'A participant changed after the export was generated. Prepare a fresh batch.');
     }
