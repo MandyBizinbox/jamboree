@@ -28,3 +28,18 @@ export function selectedPatch(review,keys,existing,fieldMap){
  }
  return patch;
 }
+
+ // Bulk mode is deliberately narrower than individual review: exact textual national ID
+ // AND both names, exactly one candidate, no cached formulas or numeric identifiers.
+ // Only source linkage is automatic; canonical data changes need field review.
+export function safeBulkCandidate(source,raw,records){
+ const review=reviewRow(source,raw,records);
+ const id=review.fields.find(f=>f.key==='S');
+ const first=review.fields.find(f=>f.key==='F');
+ const last=review.fields.find(f=>f.key==='G');
+ if(!id||!first||!last||review.matches.length!==1)return null;
+ if([id,first,last].some(f=>typeof f.value!=='string'||!f.value.trim()||f.columns.length!==1||f.columns.some(c=>review.cellTypes[c]?.formulaCached||['n','e','b'].includes(review.cellTypes[c]?.type))))return null;
+ const target=records.find(r=>r.id===review.matches[0].id);
+ if(!target||!norm(target.values.S)||norm(id.value)!==norm(target.values.S)||norm(first.value)!==norm(target.values.F)||norm(last.value)!==norm(target.values.G))return null;
+ return {registrationId:target.id,reference:target.reference,firstName:target.values.F,lastName:target.values.G};
+}
