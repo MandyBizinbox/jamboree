@@ -37,7 +37,7 @@ export function listParticipantLedger(db,unseal){
  ORDER BY r.id`).all().map(r=>{
  const v=unseal(r.encrypted_data);
  return {id:r.id,reference:r.reference,polandStatus:r.poland_status,selection:r.selection,attendance:r.attendance,
- firstName:v.F||'',lastName:v.G||'',role:v.A||'',patrol:v.E||''};
+ firstName:v.F||'',lastName:v.G||'',role:v.A||'',patrol:v.E||'',jamboreeNumber:v['form_only.jamboree_number']||'',eligible:r.selection==='Approved'&&r.attendance==='Confirmed'&&r.poland_status==='Approved'};
  });
 }
 export function setParticipantStatus(db,{registrationId,selection,attendance,actor,now=new Date().toISOString()}){
@@ -73,4 +73,29 @@ export function stageImport(db,seal,{source,digest,rows,actor,now=new Date().toI
   }
   db.exec('COMMIT');return {id,repeated:false,count:rows.length};
  }catch(e){db.exec('ROLLBACK');throw e;}
+}
+
+export function bulkParticipantStatus(db,{ids,selection,attendance,actor,now=new Date().toISOString()}){
+ if(!Array.isArray(ids)||!ids.length||ids.length>1000||new Set(ids).size!==ids.length||ids.some(id=>!Number.isSafeInteger(id)||id<1)||!actor)throw Error('Invalid participant selection');
+ if(selection!==undefined&&!selectionStatuses.includes(selection))throw Error('Invalid selection');
+ if(attendance!==undefined&&!attendanceStatuses.includes(attendance))throw Error('Invalid attendance');
+ if(selection===undefined&&attendance===undefined)throw Error('Choose a status');
+ db.exec('BEGIN IMMEDIATE');
+ try{
+  const changes=[];
+  for(const id of ids){
+   if(!db.prepare('SELECT id FROM registrations WHERE id=?').get(id))throw Error('Participant not found');
+   const prev=db.prepare('SELECT selection,attendance FROM v2_participant_status WHERE registration_id=?').get(id)||{selection:'Pending',attendance:'Unconfirmed'};
+   const next={selection:selection??prev.selection,attendance:attendance??prev.attendance};
+   if(next.attendance==='Confirmed'&&next.selection!=='Approved')throw Error('Confirmed attendance requires approved selection');
+   if(next.selection===prev.selection&&next.attendance===prev.attendance)continue;
+   db.prepare('INSERT INTO v2_participant_status(registration_id,selection,attendance,updated_at) VALUES(?,?,?,?) ON CONFLICT(registration_id) DO UPDATE SET selection=excluded.selection,attendance=excluded.attendance,updated_at=excluded.updated_at').run(id,next.selection,next.attendance,now);
+   db.prepare('INSERT INTO v2_status_events(registration_id,previous_selection,previous_attendance,selection,attendance,actor,created_at) VALUES(?,?,?,?,?,?,?)').run(id,prev.selection,prev.attendance,next.selection,next.attendance,actor,now);
+   changes.push(id);
+  }
+  db.exec('COMMIT');return {changed:changes.length,ids:changes};
+ }catch(e){db.exec('ROLLBACK');throw e;}
+}
+export function eligiblePolandRows(db){
+ return db.prepare("SELECT r.id,r.updated_at,r.encrypted_data,s.updated_at AS participation_updated_at FROM registrations r JOIN v2_participant_status s ON s.registration_id=r.id WHERE r.status='Approved' AND s.selection='Approved' AND s.attendance='Confirmed' ORDER BY r.id").all();
 }
