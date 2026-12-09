@@ -404,7 +404,7 @@ async function main(req,res){try{
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
  if(req.url.startsWith('/api/admin/v2/finance')){
-  if(!adminRole(req,['owner']))return deny(res);migrateParticipantAccess(db);migrateDocuments(db);migrateFinance(db);
+  if(!adminRole(req,['owner']))return deny(res);migrateParticipantLedger(db);migrateParticipantAccess(db);migrateDocuments(db);migrateFinance(db);
   const actor=adminSession(req).email;
   if(req.method==='GET'&&req.url==='/api/admin/v2/finance'){
    const claims=db.prepare("SELECT c.id,c.registration_id,c.document_id,c.claimed_cents,c.payment_date,c.encrypted_details,r.reference,d.status AS document_status FROM v2_payment_claims c JOIN registrations r ON r.id=c.registration_id JOIN v2_documents d ON d.id=c.document_id AND d.registration_id=c.registration_id WHERE c.state='Pending' ORDER BY c.id LIMIT 500").all().map(c=>({id:c.id,registrationId:c.registration_id,documentId:c.document_id,amountCents:c.claimed_cents,paymentDate:c.payment_date,reference:c.reference,documentStatus:c.document_status,bankReference:unseal(c.encrypted_details).reference}));
