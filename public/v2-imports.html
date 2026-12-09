@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WSJ26 | Import Centre</title><link rel="stylesheet" href="/app.css"><script src="/v2-imports.js" defer></script></head>
+<body><main><p><a href="/cmt">Back to CMT administration</a></p><h1>Participant Import Centre</h1><p>Stage original participant workbooks for reconciliation. No participant record, payment or attendance status is changed by uploading.</p>
+<form id="upload"><label for="source">Workbook type</label><select id="source" required><option value="">Select workbook type</option><option value="youth">Youth Participants</option><option value="adult">Adult Participants</option><option value="solidarity">Solidarity Participants</option></select>
+<label for="workbook">Original XLSX workbook (maximum 5 MiB)</label><input id="workbook" type="file" accept=".xlsx" required><button id="submit" type="submit">Validate and stage workbook</button></form>
+<p id="notice" role="status" aria-live="polite"></p><h2>Import history</h2><div id="history"></div><p>Adult Allocation worksheet is not yet imported. Source values, including cached formula values, require reconciliation before use.</p></main></body></html>
