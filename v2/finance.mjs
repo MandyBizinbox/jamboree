@@ -61,6 +61,10 @@ export function postFinanceEntries(db,{ids,kind,amount,effectiveDate,dueDate,des
    const key=requestKey+':'+registrationId;
    const prior=db.prepare('SELECT * FROM v2_finance_entries WHERE request_key=?').get(key);
    if(prior){const details=unseal(prior.encrypted_details);if(prior.kind!==kind||prior.amount_cents!==amountCents||prior.effective_date!==date||prior.due_date!==due||details.description!==desc||details.reference!==reference.trim())fail('Request key already used for another transaction');entries.push(prior.id);continue;}
+   if(['payment','refund'].includes(kind)){
+    const priorTransfers=db.prepare('SELECT encrypted_details FROM v2_finance_entries WHERE registration_id=? AND kind=?').all(registrationId,kind);
+    if(priorTransfers.some(p=>unseal(p.encrypted_details).reference.trim().toUpperCase()===reference.trim().toUpperCase()))fail('Bank transaction reference already recorded');
+   }
    entries.push(insertEntry(db,{registrationId,kind,amountCents,effectiveDate:date,dueDate:due,description:desc,reference:reference.trim(),requestKey:key,actor,seal}));
   }
   db.exec('COMMIT');return {entries};
