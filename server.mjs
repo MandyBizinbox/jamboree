@@ -1,3 +1,4 @@
+import {migrateFinance,postFinanceEntries,reverseFinanceEntry,financeStatement,submitPaymentClaim,reviewPaymentClaim,entryKinds} from './v2/finance.mjs';
 import {migrateDocuments,setDocumentRequirement,uploadDocument,documentChecklist,reviewDocument,decryptDocument,documentTypes,maxDocumentBytes} from './v2/documents.mjs';
 import {migrateParticipantAccess,issueInvitation,activateInvitation,loginParticipant,participantSession,logoutParticipant,revokeAccount,editableProfileFields,requestProfileChange} from './v2/participant-access.mjs';
 import {automaticPatch,verifyMappings} from './v2/automatic-population.mjs';
@@ -239,6 +240,8 @@ async function main(req,res){try{
  if(req.method==='GET'&&pathname==='/v2-access.js')return cacheFile(res,'v2-access.js');
  if(req.method==='GET'&&pathname==='/cmt/v2/documents'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-documents.html');}
  if(req.method==='GET'&&pathname==='/v2-documents.js')return cacheFile(res,'v2-documents.js');
+ if(req.method==='GET'&&pathname==='/cmt/v2/finance'){if(!adminRole(req,['owner']))return deny(res,403,'Owner login required. Sign in at /cmt.');return cacheFile(res,'v2-finance.html');}
+ if(req.method==='GET'&&pathname==='/v2-finance.js')return cacheFile(res,'v2-finance.js');
 
  if(['GET','HEAD'].includes(req.method)&&pathname==='/privacy')return cacheFile(res,'privacy.html');
  if(['GET','HEAD'].includes(req.method) && ['/app.js','/app.css'].includes(pathname))return cacheFile(res,pathname.slice(1));
@@ -346,6 +349,17 @@ async function main(req,res){try{
   if(req.method==='POST'&&req.url==='/api/v2/participant/logout'){logoutParticipant(db,token);return send(res,200,{ok:true},{'Set-Cookie':cookie('',0)});}
   const session=participantSession(db,token);
   if(!session)return deny(res,401,'Participant login required');
+  if(req.url==='/api/v2/participant/finance'&&['GET','POST'].includes(req.method)){
+   migrateDocuments(db);migrateFinance(db);
+   if(req.method==='GET')return send(res,200,financeStatement(db,session.registrationId,unseal));
+   if(actionLimited(req,'v2_payment_claim',10,3600000))return deny(res,429,'Too many claims');
+   const d=await body(req);
+   const current=participantSession(db,token);
+   if(!current||current.accountId!==session.accountId)return deny(res,401,'Session expired');
+   const result=submitPaymentClaim(db,{session:current,documentId:d.documentId,amount:d.amount,paymentDate:d.paymentDate,reference:d.reference,seal});
+   log(session.registrationId,'v2_payment_claim_submitted',String(result.id),'participant_account:'+session.accountId);
+   return send(res,201,result);
+  }
   if(req.method==='GET'&&req.url==='/api/v2/participant/documents'){
    migrateDocuments(db);return send(res,200,{requirements:documentChecklist(db,session.registrationId,unseal)});
   }
@@ -389,6 +403,33 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
+ if(req.url.startsWith('/api/admin/v2/finance')){
+  if(!adminRole(req,['owner']))return deny(res);migrateParticipantAccess(db);migrateDocuments(db);migrateFinance(db);
+  const actor=adminSession(req).email;
+  if(req.method==='GET'&&req.url==='/api/admin/v2/finance'){
+   const claims=db.prepare("SELECT c.id,c.registration_id,c.document_id,c.claimed_cents,c.payment_date,c.encrypted_details,r.reference,d.status AS document_status FROM v2_payment_claims c JOIN registrations r ON r.id=c.registration_id JOIN v2_documents d ON d.id=c.document_id AND d.registration_id=c.registration_id WHERE c.state='Pending' ORDER BY c.id LIMIT 500").all().map(c=>({id:c.id,registrationId:c.registration_id,documentId:c.document_id,amountCents:c.claimed_cents,paymentDate:c.payment_date,reference:c.reference,documentStatus:c.document_status,bankReference:unseal(c.encrypted_details).reference}));
+   const participants=listParticipantLedger(db,unseal).map(p=>{const f=financeStatement(db,p.id,unseal);return {...p,chargesCents:f.chargesCents,creditsCents:f.creditsCents,balanceCents:f.balanceCents};});
+   return send(res,200,{currency:'ZAR',kinds:entryKinds,participants,claims});
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/finance/statement'){
+   const d=await body(req);return send(res,200,financeStatement(db,d.registrationId,unseal));
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/finance/entries'){
+   const d=await body(req);if(d.confirm!==true)return deny(res,422,'Confirm transaction posting');
+   const result=postFinanceEntries(db,{ids:d.ids,kind:d.kind,amount:d.amount,effectiveDate:d.effectiveDate,dueDate:d.dueDate,description:d.description,reference:d.reference,requestKey:d.requestKey,actor,seal,unseal});
+   log(null,'v2_finance_posted',result.entries.join(','),actor);return send(res,201,result);
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/finance/reverse'){
+   const d=await body(req);if(d.confirm!==true)return deny(res,422,'Confirm reversal');
+   const result=reverseFinanceEntry(db,{id:d.id,reason:d.reason,actor,seal});log(result.registrationId,'v2_finance_reversed',String(result.id),actor);return send(res,201,result);
+  }
+  if(req.method==='POST'&&req.url==='/api/admin/v2/finance/claims'){
+   const d=await body(req);if(d.confirm!==true)return deny(res,422,'Confirm payment review');
+   const result=reviewPaymentClaim(db,{id:d.id,decision:d.decision,reason:d.reason,bankReference:d.bankReference,actor,seal,unseal});
+   log(result.registrationId,'v2_payment_claim_reviewed',String(result.id)+':'+result.state,actor);return send(res,200,result);
+  }
+  return deny(res,404,'Unknown finance endpoint');
+ }
  if(req.url.startsWith('/api/admin/v2/documents')){
   if(!adminRole(req,['owner']))return deny(res);migrateParticipantAccess(db);migrateDocuments(db);
   const actor=adminSession(req).email;
