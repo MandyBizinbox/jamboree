@@ -1,3 +1,4 @@
+import {migrateParticipantLedger,listParticipantLedger,setParticipantStatus} from './v2/participant-ledger.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -287,6 +288,20 @@ async function main(req,res){try{
  }
  if(req.method==='POST'&&req.url==='/api/admin/logout'){const token=adminCookie(req);if(token)db.prepare('DELETE FROM cmt_sessions WHERE token_hash=?').run(hash(token));return send(res,200,{ok:true},{'Set-Cookie':`wsj_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isProd?'; Secure':''}`});}
  if(req.url.startsWith('/api/admin/')&&!adminValid(req))return deny(res,401,'CMT administrator login required');
+ if(req.url==='/api/admin/v2/ledger'&&req.method==='GET'){
+  if(!adminRole(req,['owner']))return deny(res);
+  migrateParticipantLedger(db);
+  return send(res,200,{participants:listParticipantLedger(db,unseal)});
+ }
+ if(req.url==='/api/admin/v2/status'&&req.method==='POST'){
+  if(!adminRole(req,['owner']))return deny(res);
+  const d=await body(req);
+  migrateParticipantLedger(db);
+  if(!Number.isSafeInteger(d.registrationId)||!['Pending','Approved','Waiting list','Declined'].includes(d.selection)||!['Unconfirmed','Confirmed','Withdrawn','Cancelled'].includes(d.attendance)||(d.attendance==='Confirmed'&&d.selection!=='Approved'))return deny(res,422,'Invalid status combination');
+  if(!db.prepare('SELECT id FROM registrations WHERE id=?').get(d.registrationId))return deny(res,404,'Registration not found');
+  return send(res,200,setParticipantStatus(db,{registrationId:d.registrationId,selection:d.selection,attendance:d.attendance,actor:adminSession(req).email}));
+ }
+
  if(req.method==='GET'&&req.url==='/api/admin/form-fields')return send(res,200,{fields:publicSchema.flatMap(s=>s.questions.map(q=>({section:s.section,column:q.column,label:q.label,original:fieldMap[q.column]?.field,kind:fieldMap[q.column]?.type})))});
  if(req.method==='POST'&&req.url==='/api/admin/form-fields'){if(!adminRole(req,['owner']))return deny(res);const dat=await body(req);if(!fieldMap[dat.column]||typeof dat.label!=='string'||!dat.label.trim()||dat.label.length>150)return deny(res,422,'Invalid field or label');db.prepare('INSERT INTO field_overrides(column_id,label) VALUES(?,?) ON CONFLICT(column_id) DO UPDATE SET label=excluded.label').run(dat.column,dat.label.trim());log(null,'label_updated',dat.column,adminSession(req)?.email||'');return send(res,200,{saved:true});}
  if(req.method==='GET'&&req.url==='/api/admin/me')return send(res,200,{user:adminSession(req)});
