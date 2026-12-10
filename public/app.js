@@ -265,12 +265,6 @@ function startPage(){reference='';resumeCode='';values={};step=0;clearMsg();app.
   $('#first').value='Test';$('#surname').value='Participant';$('#identity').value='TEST-PREVIEW-ONLY';
  }
  mountChallenge();
- if(!schema.registrationOpen&&!formPreview){
-  $('#create').disabled=true;
-  const waiting=document.createElement('p');waiting.className='help';
-  waiting.textContent='Public registration closed on Wednesday, 9 December at 23:59 SAST. Contact CMT for assistance.';
-  $('#create').before(waiting);
- }
  if(!schema.registrationPrivacyReady&&!formPreview){const legal=document.createElement('p');legal.className='help';legal.textContent='You may complete and save registration fields now. Final submission will become available when the organisers’ agreement is approved.';$('#create').before(legal);}
  if(!schema.turnstileSiteKey&&!formPreview){$('#create').disabled=true;$('#resume').disabled=true;const warning=document.createElement('p');warning.className='help';warning.textContent='Public registration is awaiting security verification configuration. Please contact CMT.';$('#resume').before(warning);}
  $('#patrol').closest('.field').style.display='none';
