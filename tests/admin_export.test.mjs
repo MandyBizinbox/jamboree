@@ -65,6 +65,15 @@ try{await ready();await test('named CMT login, protected export, configuration a
  assert.equal(firstAllocation.values.E,'P-TEST-7');assert.equal(secondAllocation.values.E,'P-TEST-7');
  assert.equal(firstAllocation.values.DH,'TEST123');assert.ok(!secondAllocation.values.DH);assert.equal(secondAllocation.values.DN,'TEST456');assert.ok(!firstAllocation.values.DN);
  assert.equal(firstAllocation.status,'Draft');assert.equal(secondAllocation.status,'Draft');
+ // Legacy pending cleanup: typed placeholder only, with no checkbox selected.
+ const [legacySave]=await call('/api/drafts/save',{reference:created.reference,code:created.code,values:{BY:' pending ',BZ:'1900-01-01',CA:'1900-01-01'},advance:false,section:0});assert.equal(legacySave,200);
+ const [actualSave]=await call('/api/drafts/save',{reference:second.reference,code:second.code,values:{BY:'A12345678'},advance:false,section:0});assert.equal(actualSave,200);
+ const [scanCode,scan]=await call('/api/admin/passports/cleanup-pending',{mode:'preview'});assert.equal(scanCode,200);assert.equal(scan.count,1);assert.equal(scan.records[0].reference,created.reference);
+ assert.equal((await call('/api/admin/passports/cleanup-pending',{mode:'apply',confirm:true,token:'stale'}))[0],409);
+ const [cleanupCode,cleanup]=await call('/api/admin/passports/cleanup-pending',{mode:'apply',confirm:true,token:scan.token});assert.equal(cleanupCode,200);assert.equal(cleanup.updated,1);
+ const [,cleaned]=await call('/api/admin/record',{reference:created.reference});assert.equal(cleaned.values['form_only.passport_pending'],true);assert.equal(cleaned.values.BY,'PENDING');assert.equal(cleaned.status,'Draft');assert.equal(cleaned.values.E,'P-TEST-7');
+ const [,untouched]=await call('/api/admin/record',{reference:second.reference});assert.equal(untouched.values.BY,'A12345678');assert.ok(!untouched.values['form_only.passport_pending']);
+ const [,repeatScan]=await call('/api/admin/passports/cleanup-pending',{mode:'preview'});assert.equal(repeatScan.count,0);
  let [draftApproval,draftResult]=await call('/api/admin/registrations/approve',{references:[created.reference,second.reference],confirm:true});assert.equal(draftApproval,200);assert.equal(draftResult.approved.length,0);assert.equal(draftResult.skipped.length,2);
  let [mapStatus,map]=await call('/api/admin/export/mapping');assert.equal(mapStatus,200);assert.equal(map.fields.length,197);
  let [f,ff]=await call('/api/admin/form-fields',{column:'S',label:'Identification Number'});assert.equal(f,200);assert.equal(ff.saved,true);

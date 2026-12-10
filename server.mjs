@@ -187,6 +187,32 @@ async function exportXlsx(records){
  proc.stderr.on('data',c=>stderr+=String(c).slice(0,2000));proc.on('error',reject);proc.on('close',code=>code===0?resolve(Buffer.concat(output)):reject(Error('Export generation failed: '+stderr.slice(0,1000))));proc.stdin.end(request);
  });
 }
+
+function legacyPassportPendingPatch(raw){
+ const pending=x=>typeof x==='string'&&x.trim().toUpperCase()==='PENDING';
+ const patch={},documents=[];
+ if(pending(raw.BY)&&raw['form_only.passport_pending']!==true){
+  Object.assign(patch,{'form_only.passport_pending':true,BY:'PENDING',BZ:'1900-01-01',CA:'1900-01-01'});
+  // Preserve issuing country and other captured metadata; pending visibility/export rules handle it.
+  documents.push('Poland entry passport');
+ }
+ const p='form_only.sa_passport_';
+ if(raw['form_only.same_travel_passport']==='No'&&pending(raw[p+'number'])&&raw[p+'pending']!==true){
+  Object.assign(patch,{[p+'pending']:true,[p+'number']:'PENDING',[p+'issue']:'',[p+'expiry']:''});
+  documents.push('South Africa border passport');
+ }
+ return {patch,documents};
+}
+function passportCleanupScan(){
+ return db.prepare('SELECT id,reference,status,encrypted_data,updated_at FROM registrations ORDER BY id').all().flatMap(r=>{
+  const raw=unseal(r.encrypted_data),{patch,documents}=legacyPassportPendingPatch(raw);
+  return documents.length?[{row:r,raw,patch,documents}]:[];
+ });
+}
+function passportCleanupToken(matches){
+ return hash(JSON.stringify(matches.map(m=>[m.row.reference,m.row.status,m.row.updated_at,hash(m.row.encrypted_data)])));
+}
+
 async function main(req,res){try{
  const pathname=new URL(req.url||'/', 'http://localhost').pathname.replace(/\/+$/,'')||'/';
  if(['GET','HEAD'].includes(req.method) && ['/', '/register','/cmt','/cmt/form-builder'].includes(pathname))return cacheFile(res,'index.html');
@@ -422,6 +448,27 @@ async function main(req,res){try{
  if(req.method==='GET'&&req.url==='/api/admin/list'){
   const rows=db.prepare('SELECT id,reference,status,encrypted_data,created_at,updated_at,submitted_at FROM registrations ORDER BY id DESC').all();
   return send(res,200,{records:rows.map(r=>{const v=unseal(r.encrypted_data);return {reference:r.reference,status:r.status,name:[v.F,v.G].filter(Boolean).join(' '),jamboreeNumber:v['form_only.jamboree_number']||'',role:v.A,troop:v['form_only.troop_name']||'',patrol:v.E||'',allocation:travelValues(v),passportPending:v['form_only.passport_pending']===true||v['form_only.sa_passport_pending']===true,travelPassportChoice:v['form_only.same_travel_passport']||'',polandPassportCountry:v.CB||'',saPassportCountry:v['form_only.same_travel_passport']==='No'?v['form_only.sa_passport_country']||'':v.CB||'',visa:v['form_only.visa_unsure']===true?'CMT review required':v.CC||'',created:r.created_at,updated:r.updated_at,missing:validateAll(normalize(v)).length};})});
+ }
+ if(req.url==='/api/admin/passports/cleanup-pending'&&req.method==='POST'){
+  const actor=adminSession(req);if(actor?.role!=='owner')return deny(res);
+  const dat=await body(req);
+  if(dat.mode==='preview'){
+   const matches=passportCleanupScan();
+   return send(res,200,{count:matches.length,documents:matches.reduce((n,m)=>n+m.documents.length,0),token:passportCleanupToken(matches),records:matches.map(m=>({reference:m.row.reference,name:[m.raw.F,m.raw.G].filter(Boolean).join(' '),status:m.row.status,documents:m.documents}))});
+  }
+  if(dat.mode!=='apply'||dat.confirm!==true||typeof dat.token!=='string')return deny(res,422,'Preview and confirm the passport cleanup first.');
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const matches=passportCleanupScan();
+   if(dat.token!==passportCleanupToken(matches)){db.exec('ROLLBACK');return deny(res,409,'Matching registrations changed since preview. Scan again before applying.');}
+   for(const m of matches){
+    snapshotAmendment(m.row);
+    db.prepare('UPDATE registrations SET encrypted_data=?,updated_at=? WHERE id=?').run(seal({...m.raw,...m.patch}),stamp(),m.row.id);
+    log(m.row.id,'legacy_passport_pending_normalized',m.documents.join(', '),actor.email);
+   }
+   db.exec('COMMIT');
+   return send(res,200,{updated:matches.length,documents:matches.reduce((n,m)=>n+m.documents.length,0)});
+  }catch(e){db.exec('ROLLBACK');throw e;}
  }
  if(req.url==='/api/admin/allocations'&&req.method==='POST'){
   const actor=adminSession(req);if(actor?.role!=='owner')return deny(res);
