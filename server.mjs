@@ -40,10 +40,9 @@ function ensureJamboreeNumber(registrationId,number){
  return true;
 }
 
-const openAt=null; // No opening-date restriction. The configured closing date still applies.
-const closeAt=process.env.REGISTRATION_CLOSE_AT||(isProd?'2026-12-10T00:00:00+02:00':'');
-for(const dt of [closeAt])if(dt&&!Number.isFinite(Date.parse(dt)))throw Error('Invalid registration deadline. Include a +02:00 SAST offset.');
-function registrationOpen(){return !closeAt||Date.now()<Date.parse(closeAt);}
+const openAt=null; // Registration remains open without a scheduled opening or closing date.
+const closeAt=null; // Intentionally ignore legacy REGISTRATION_CLOSE_AT configuration.
+function registrationOpen(){return true;}
 const privacyNoticePath=path.join(root,'public','privacy.html');
 const privacyNoticeHtml=fs.readFileSync(privacyNoticePath,'utf8');
 const privacyReady=privacyNoticeHtml.includes('Registration privacy notice')&&
